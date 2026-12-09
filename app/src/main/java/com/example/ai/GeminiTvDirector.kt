@@ -1,8 +1,10 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.data.local.DailyScheduleEntity
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -14,15 +16,23 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "GeminiTvDirector"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 22_000L
+private const val FALLBACK_TIMEOUT_MS = 30_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -53,11 +63,22 @@ data class AiTvDirective(
     val orderedWidgets: List<String>? = null,
     val noteTitle: String? = null,
     val noteBody: String? = null,
+    val boostRam: Boolean? = null,
+    val sleepTimerMinutes: Int? = null,
+    val toggleMouse: Boolean? = null,
+    val screensaverCategoriesCsv: String? = null,
     val dailySchedules: List<DailyScheduleEntity> = emptyList(),
-    val appliedSummary: List<String> = emptyList()
+    val appliedSummary: List<String> = emptyList(),
+    val engineSource: String = "AI"
 )
 
-class GeminiTvDirector {
+class GeminiTvDirector(private val context: Context) {
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     private val directiveSchema = Schema.obj(
         properties = mapOf(
@@ -69,7 +90,7 @@ class GeminiTvDirector {
                 nullable = true
             ),
             "wallpaperKey" to Schema.enumeration(
-                values = listOf("aurora", "desert", "cinema"),
+                values = listOf("aurora", "desert", "cinema", "arch", "ocean"),
                 description = "Optional TV wallpaper preset."
             ),
             "accentKey" to Schema.enumeration(
@@ -98,6 +119,18 @@ class GeminiTvDirector {
             ),
             "launchAppQuery" to Schema.string(
                 description = "Optional app name to launch on the TV (e.g. YouTube, Netflix, Settings).",
+                nullable = true
+            ),
+            "boostRam" to Schema.boolean(
+                description = "Optional flag to run RAM Boost cleaner on TV.",
+                nullable = true
+            ),
+            "sleepTimerMinutes" to Schema.integer(
+                description = "Optional sleep timer duration in minutes (0 to cancel).",
+                nullable = true
+            ),
+            "toggleMouse" to Schema.boolean(
+                description = "Optional flag to toggle virtual mouse cursor.",
                 nullable = true
             ),
             "enabledWidgets" to Schema.array(
@@ -129,7 +162,7 @@ class GeminiTvDirector {
                         "sceneTitle" to Schema.string(description = "Scene name for this time slot"),
                         "description" to Schema.string(description = "Short description of recommended TV setup"),
                         "accentKey" to Schema.enumeration(values = listOf("sapphire", "gold", "emerald", "crimson")),
-                        "wallpaperKey" to Schema.enumeration(values = listOf("aurora", "desert", "cinema")),
+                        "wallpaperKey" to Schema.enumeration(values = listOf("aurora", "desert", "cinema", "arch", "ocean")),
                         "widgets" to Schema.array(
                             items = Schema.enumeration(
                                 values = listOf("PRAYER", "CLOCK_WEATHER", "APPS", "DEVICE", "AZKAR_NOTES", "MEDIA")
@@ -155,6 +188,9 @@ class GeminiTvDirector {
             "volumePercent",
             "mute",
             "launchAppQuery",
+            "boostRam",
+            "sleepTimerMinutes",
+            "toggleMouse",
             "enabledWidgets",
             "orderedWidgets",
             "noteTitle",
@@ -163,27 +199,24 @@ class GeminiTvDirector {
         )
     )
 
-    private val systemPrompt = content {
-        text(
-            """
-            You are the AI TV Director inside "Ofoq TV" (أفق TV), a modern smart TV OS and offline phone remote.
-            You handle three unified user capabilities:
-            1. Customize the TV home screen layout, visible widgets, order, wallpapers (aurora, desert, cinema), accents (sapphire, gold, emerald, crimson), and custom notes/Azkar.
-            2. Suggest smart daily TV schedules (morning, afternoon, family evening, cinema night) with time-appropriate scenes and widgets.
-            3. Directly control TV settings and actions: volume (0-100), mute, ambient mode, language (ar/en), prayer city, or launching installed apps.
+    private val systemPromptText = """
+        You are the AI TV Director inside "Ofoq TV" (أفق TV), a modern smart TV OS and offline phone remote.
+        You handle three unified user capabilities:
+        1. Customize the TV home screen layout, visible widgets, order, wallpapers (aurora, desert, cinema, arch, ocean), accents (sapphire, gold, emerald, crimson), and custom notes/Azkar.
+        2. Suggest smart daily TV schedules (morning, afternoon, family evening, cinema night) with time-appropriate scenes and widgets.
+        3. Directly control TV settings and actions: volume (0-100), mute, ambient mode, language (ar/en), prayer city, RAM boost, sleep timer, virtual mouse, or launching installed apps.
 
-            Widget IDs:
-            - PRAYER: Prayer times & Adhan countdown
-            - CLOCK_WEATHER: Digital clock, Hijri/Gregorian date, weather
-            - APPS: Installed apps & favorites dock
-            - DEVICE: Device status, Wi-Fi, storage, quick settings
-            - AZKAR_NOTES: Daily Azkar & custom notes from phone
-            - MEDIA: Shared photos and files from phone
+        Widget IDs: PRAYER, CLOCK_WEATHER, APPS, DEVICE, AZKAR_NOTES, MEDIA.
+        Always reply in the same language as the user's message (Arabic by default if Arabic).
+        Only populate optional action fields that the user asked for or that directly fulfill their request.
+        Return ONLY valid JSON with fields: reply (string), appliedSummary (array of strings), and optional fields:
+        sceneName, wallpaperKey, accentKey, languageCode, cityKey, ambientMode, volumePercent, mute, launchAppQuery, boostRam, sleepTimerMinutes, toggleMouse, enabledWidgets, orderedWidgets, noteTitle, noteBody, dailySchedules.
+    """.trimIndent()
 
-            Always reply in the same language as the user's message (Arabic by default if Arabic).
-            Only populate optional action fields that the user asked for or that directly fulfill their mood/schedule request.
-            """.trimIndent()
-        )
+    private val systemPrompt = content { text(systemPromptText) }
+
+    fun isFirebaseAvailable(): Boolean {
+        return runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
     }
 
     private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
@@ -236,9 +269,17 @@ class GeminiTvDirector {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 
+    /**
+     * Hybrid 3-Tier AI Execution:
+     * 1. User-supplied personal free Gemini API key (works on GitHub-built Release APKs without Firebase).
+     * 2. Firebase AI Logic (works automatically when built inside AI Studio with google-services.json).
+     * 3. Instant Offline Arabic/English Smart Command Engine (always works with zero internet & zero keys).
+     */
     suspend fun processPrompt(
         userPrompt: String,
-        tvContextSummary: String
+        tvContextSummary: String,
+        userApiKey: String = "",
+        defaultArabic: Boolean = true
     ): AiTvDirective {
         val fullPrompt = """
             Current TV State:
@@ -248,25 +289,157 @@ class GeminiTvDirector {
             $userPrompt
         """.trimIndent()
 
-        val rawJson = runWithFallback { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(fullPrompt).collect { chunk ->
-                val text = chunk.text
-                if (!text.isNullOrEmpty()) {
-                    buffer.append(text)
-                }
+        // Tier 1: If user explicitly entered their personal Gemini API key (e.g. on GitHub-built APKs)
+        val trimmedKey = userApiKey.trim()
+        if (trimmedKey.isNotEmpty()) {
+            try {
+                return callPersonalGeminiRest(trimmedKey, fullPrompt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Personal Gemini REST key call failed; checking Firebase / Offline engine", e)
+                // If offline parser understands the command, execute seamlessly instead of failing!
+                OfflineTvIntentParser.parse(userPrompt, defaultArabic)?.let { return it }
+                val isAr = userPrompt.any { it in '\u0600'..'\u06FF' } || defaultArabic
+                val detail = e.localizedMessage?.take(120) ?: "Error"
+                error(
+                    if (isAr) "تعذر الاتصال بمفتاح Gemini الشخصي ($detail). تأكد من صحة المفتاح والإنترنت."
+                    else "Personal Gemini key call failed ($detail). Verify your key and internet."
+                )
             }
-            buffer.toString()
         }
 
-        if (rawJson.isBlank()) {
-            error("Empty response from AI model.")
+        // Tier 2: Firebase AI Logic (only if FirebaseApp is initialized with google-services.json)
+        if (isFirebaseAvailable()) {
+            try {
+                val rawJson = runWithFallback { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(fullPrompt).collect { chunk ->
+                        val text = chunk.text
+                        if (!text.isNullOrEmpty()) {
+                            buffer.append(text)
+                        }
+                    }
+                    buffer.toString()
+                }
+                if (rawJson.isNotBlank()) {
+                    return parseDirective(JSONObject(extractJsonObject(rawJson)), engineSource = "FIREBASE_AI")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Firebase AI unavailable; falling back to Offline Smart Engine", e)
+            }
         }
 
-        return parseDirective(JSONObject(rawJson))
+        // Tier 3: Instant Zero-Internet Smart Arabic/English Command Engine
+        OfflineTvIntentParser.parse(userPrompt, defaultArabic)?.let { return it }
+
+        // Helpful guidance when user asks an open-ended question without cloud key
+        val isAr = userPrompt.any { it in '\u0600'..'\u06FF' } || defaultArabic
+        return AiTvDirective(
+            reply = if (isAr) {
+                "أنا أعمل حالياً بالوضع المحلي بدون إنترنت. جرّب أوامر مثل:\n• «اخفض الصوت إلى 35%»\n• «جهّز وضع المساء الهادئ باللون الذهبي»\n• «افتح يوتيوب» أو «تسريع الرام» أو «مؤقت نوم 30 دقيقة»\n• «اقترح جدول يومي للعائلة»\nوللمحادثة الحرة بالذكاء الاصطناعي، يمكنك لصق مفتاح Gemini المجاني من Google AI Studio في الخانة بالأعلى."
+            } else {
+                "Running in Offline Smart Mode. Try commands like:\n• \"Lower volume to 35%\"\n• \"Calm evening gold theme\"\n• \"Open YouTube\", \"Boost RAM\", or \"Sleep timer 30\"\n• \"Create a daily family schedule\"\nFor open-ended AI chat, paste your free Google AI Studio Gemini API key above."
+            },
+            engineSource = "OFFLINE_HELP"
+        )
     }
 
-    private fun parseDirective(json: JSONObject): AiTvDirective {
+    private suspend fun callPersonalGeminiRest(apiKey: String, fullPrompt: String): AiTvDirective =
+        withContext(Dispatchers.IO) {
+            val modelsToTry = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash")
+            var lastError: Exception? = null
+
+            for (modelId in modelsToTry) {
+                try {
+                    val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+                    val reqJson = JSONObject().apply {
+                        put(
+                            "system_instruction",
+                            JSONObject().put(
+                                "parts",
+                                JSONArray().put(JSONObject().put("text", systemPromptText))
+                            )
+                        )
+                        put(
+                            "contents",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "parts",
+                                    JSONArray().put(JSONObject().put("text", fullPrompt))
+                                )
+                            )
+                        )
+                        put(
+                            "generationConfig",
+                            JSONObject().apply {
+                                put("responseMimeType", "application/json")
+                                put("temperature", 0.4)
+                                put("maxOutputTokens", 2048)
+                            }
+                        )
+                    }
+
+                    val request = Request.Builder()
+                        .url(url)
+                        .post(reqJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        val bodyText = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            if (response.code == 404 && modelId != modelsToTry.last()) {
+                                // Model not enabled for this key; try next model
+                                throw IllegalStateException("HTTP 404 for $modelId")
+                            }
+                            val errMsg = runCatching {
+                                JSONObject(bodyText).optJSONObject("error")?.optString("message")
+                            }.getOrNull() ?: "HTTP ${response.code}"
+                            error(errMsg)
+                        }
+
+                        val root = JSONObject(bodyText)
+                        val text = root.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                            ?.optJSONObject(0)
+                            ?.optString("text", "")
+                            .orEmpty()
+
+                        if (text.isBlank()) error("Empty Gemini response")
+                        return@withContext parseDirective(
+                            JSONObject(extractJsonObject(text)),
+                            engineSource = "GEMINI_KEY"
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    if (e.message?.contains("404") == true && modelId != modelsToTry.last()) {
+                        continue
+                    }
+                    throw e
+                }
+            }
+            throw (lastError ?: IllegalStateException("Gemini REST request failed"))
+        }
+
+    private fun extractJsonObject(raw: String): String {
+        val trimmed = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        return if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
+    }
+
+    private fun parseDirective(json: JSONObject, engineSource: String): AiTvDirective {
         fun optNullableString(key: String): String? {
             if (!json.has(key) || json.isNull(key)) return null
             return json.optString(key, "").takeIf { it.isNotBlank() && it != "null" }
@@ -320,12 +493,16 @@ class GeminiTvDirector {
             volumePercent = if (json.has("volumePercent") && !json.isNull("volumePercent")) json.optInt("volumePercent").coerceIn(0, 100) else null,
             mute = if (json.has("mute") && !json.isNull("mute")) json.optBoolean("mute") else null,
             launchAppQuery = optNullableString("launchAppQuery"),
+            boostRam = if (json.has("boostRam") && !json.isNull("boostRam")) json.optBoolean("boostRam") else null,
+            sleepTimerMinutes = if (json.has("sleepTimerMinutes") && !json.isNull("sleepTimerMinutes")) json.optInt("sleepTimerMinutes") else null,
+            toggleMouse = if (json.has("toggleMouse") && !json.isNull("toggleMouse")) json.optBoolean("toggleMouse") else null,
             enabledWidgets = optStringList("enabledWidgets"),
             orderedWidgets = optStringList("orderedWidgets"),
             noteTitle = optNullableString("noteTitle"),
             noteBody = optNullableString("noteBody"),
             dailySchedules = schedules,
-            appliedSummary = optStringList("appliedSummary") ?: emptyList()
+            appliedSummary = optStringList("appliedSummary") ?: emptyList(),
+            engineSource = engineSource
         )
     }
 }

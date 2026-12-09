@@ -48,7 +48,8 @@ class PhoneLocationTimeSync(private val context: Context) {
                 )
                 for (provider in providers) {
                     val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
-                    if (loc != null && (bestLocation == null || loc.time > bestLocation!!.time)) {
+                    val currentBest = bestLocation
+                    if (loc != null && (currentBest == null || loc.time > currentBest.time)) {
                         bestLocation = loc
                     }
                 }

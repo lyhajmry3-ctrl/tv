@@ -94,27 +94,38 @@ jobs:
             echo "KEY_PASSWORD=${SECRET_KEY_PASS}" >> "$GITHUB_ENV"
             echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
           else
-            echo "No custom KEYSTORE_BASE64 secret found; generating temporary release upload keystore..."
             TEMP_PASS="ofoqtv_auto_sign_2026"
             echo "::add-mask::${TEMP_PASS}"
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -storetype PKCS12 \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -alias upload \
-              -storepass "$TEMP_PASS" \
-              -keypass "$TEMP_PASS" \
-              -dname "CN=Ofoq TV, OU=TV, O=Ofoq, L=Riyadh, S=Riyadh, C=SA"
+            if [ -f "debug.keystore" ]; then
+              echo "Converting stable repository keystore to upload keystore so GitHub auto-updates install in-place cleanly..."
+              keytool -importkeystore -noprompt \
+                -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
+                -destkeystore "$KEYSTORE_FILE" -deststoretype PKCS12 -deststorepass "$TEMP_PASS" -destalias upload -destkeypass "$TEMP_PASS"
+              echo "SIGNING_MODE=stable-repo-key" >> "$GITHUB_ENV"
+            else
+              echo "Generating temporary release upload keystore..."
+              keytool -genkeypair -v \
+                -keystore "$KEYSTORE_FILE" \
+                -storetype PKCS12 \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -alias upload \
+                -storepass "$TEMP_PASS" \
+                -keypass "$TEMP_PASS" \
+                -dname "CN=Ofoq TV, OU=TV, O=Ofoq, L=Riyadh, S=Riyadh, C=SA"
+              echo "SIGNING_MODE=auto" >> "$GITHUB_ENV"
+            fi
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
-            echo "SIGNING_MODE=auto" >> "$GITHUB_ENV"
           fi
 
       - name: Build Minified Release APK (R8 + Shrink Resources)
         shell: bash
+        env:
+          OFOQ_VERSION_CODE: ${{ github.run_number }}
+          OFOQ_VERSION_NAME: 1.0.${{ github.run_number }}
         run: ./gradlew :app:assembleRelease -x lintVitalRelease --no-daemon --stacktrace
 
       - name: Prepare Release APK output & measure size

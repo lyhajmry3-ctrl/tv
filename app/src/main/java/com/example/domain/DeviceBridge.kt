@@ -43,7 +43,8 @@ data class DeviceTelemetry(
     val deviceModel: String,
     val androidVersion: String,
     val fallbackLauncherPackage: String?,
-    val fallbackLauncherLabel: String?
+    val fallbackLauncherLabel: String?,
+    val isDefaultHomeLauncher: Boolean = false
 )
 
 class DeviceBridge(private val context: Context) {
@@ -138,6 +139,20 @@ class DeviceBridge(private val context: Context) {
         val pkg = other.activityInfo.packageName
         val label = runCatching { other.loadLabel(pm).toString() }.getOrDefault(pkg)
         return pkg to label
+    }
+
+    fun isDefaultHomeLauncher(): Boolean {
+        val pm = context.packageManager
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(homeIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        }.getOrNull()
+        return resolved?.activityInfo?.packageName == context.packageName
     }
 
     fun switchToOriginalLauncher(): Boolean {
@@ -323,7 +338,8 @@ class DeviceBridge(private val context: Context) {
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             androidVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             fallbackLauncherPackage = fallbackPkg,
-            fallbackLauncherLabel = fallbackLabel
+            fallbackLauncherLabel = fallbackLabel,
+            isDefaultHomeLauncher = isDefaultHomeLauncher()
         )
     }
 

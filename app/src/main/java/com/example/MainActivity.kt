@@ -20,9 +20,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -64,7 +64,6 @@ import com.example.ui.viewmodel.AppMode
 import com.example.ui.viewmodel.OfoqViewModel
 import com.example.ui.viewmodel.TvScreen
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -94,6 +93,22 @@ class MainActivity : ComponentActivity() {
                 activity = this
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::ofoqViewModel.isInitialized) {
+            ofoqViewModel.isActivityInForeground = true
+            ofoqViewModel.registerUserInteraction()
+            ofoqViewModel.refreshTelemetry()
+        }
+    }
+
+    override fun onPause() {
+        if (::ofoqViewModel.isInitialized) {
+            ofoqViewModel.isActivityInForeground = false
+        }
+        super.onPause()
     }
 
     private fun ensureCursorCentered() {
@@ -136,6 +151,43 @@ class MainActivity : ComponentActivity() {
             window.decorView.dispatchTouchEvent(upEvent)
             upEvent.recycle()
         }, 35L)
+    }
+
+    internal fun injectInAppScroll(scrollDown: Boolean) {
+        ensureCursorCentered()
+        val w = window?.decorView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = window?.decorView?.height?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val x = inAppCursorX.floatValue.coerceIn(w * 0.2f, w * 0.8f)
+        val startY = if (scrollDown) h * 0.68f else h * 0.32f
+        val endY = if (scrollDown) h * 0.32f else h * 0.68f
+        val downTime = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, startY, 0)
+        window.decorView.dispatchTouchEvent(down)
+        down.recycle()
+
+        val steps = 6
+        for (i in 1..steps) {
+            val frac = i / steps.toFloat()
+            val curY = startY + (endY - startY) * frac
+            mainHandler.postDelayed({
+                val move = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, x, curY, 0)
+                window.decorView.dispatchTouchEvent(move)
+                move.recycle()
+                if (i == steps) {
+                    val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, endY, 0)
+                    window.decorView.dispatchTouchEvent(up)
+                    up.recycle()
+                }
+            }, i * 24L)
+        }
+    }
+
+    internal fun injectRemoteKeyPress(keyCode: Int) {
+        mainHandler.post {
+            val now = SystemClock.uptimeMillis()
+            dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            dispatchKeyEvent(KeyEvent(now, now + 20L, KeyEvent.ACTION_UP, keyCode, 0))
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -245,6 +297,7 @@ private fun OfoqRootApp(
     val incomingPreview by viewModel.incomingMediaPreview.collectAsStateWithLifecycle()
     val focusedWidgetIndex by viewModel.remoteNavFocusIndex.collectAsStateWithLifecycle()
     val discoveredTvs by viewModel.discoveredTvs.collectAsStateWithLifecycle()
+    val isScanningTvs by viewModel.isScanningTvs.collectAsStateWithLifecycle()
     val connectedTvIp by viewModel.connectedTvIp.collectAsStateWithLifecycle()
     val remoteSnapshot by viewModel.remoteSnapshot.collectAsStateWithLifecycle()
     val remoteStatusMessage by viewModel.remoteStatusMessage.collectAsStateWithLifecycle()
@@ -261,13 +314,26 @@ private fun OfoqRootApp(
     val vpnQueriesProtected by viewModel.vpnQueriesProtected.collectAsStateWithLifecycle()
     val focusedElementLabel by viewModel.focusedElementLabel.collectAsStateWithLifecycle()
     val sleepTimerRemainingSec by viewModel.sleepTimerRemainingSec.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     var pendingPinGate by remember { mutableStateOf<PendingPinGate?>(null) }
 
-    // Bridge Phone Remote trackpad moves/clicks into Instant In-App Mouse when Accessibility service isn't active
+    LaunchedEffect(pendingPinGate) {
+        viewModel.isModalOverlayOpen = pendingPinGate != null
+        if (pendingPinGate != null) viewModel.registerUserInteraction()
+    }
+
+    // Bridge REAL Phone Remote D-Pad / OK / Back keys directly into MainActivity's key dispatcher!
+    LaunchedEffect(Unit) {
+        MouseControlBus.remoteKeyEvents.collect { keyCode ->
+            activity.injectRemoteKeyPress(keyCode)
+        }
+    }
+
+    // Bridge Phone Remote trackpad moves/clicks/scrolls into Instant In-App Mouse when Accessibility service isn't active
     LaunchedEffect(isMouseServiceRunning) {
         if (!isMouseServiceRunning) {
-            MouseControlBus.actions.collectLatest { action ->
+            MouseControlBus.actions.collect { action ->
                 when (action) {
                     is MouseActionEvent.Move -> {
                         if (!MouseControlBus.isInAppMouseActive.value) {
@@ -279,6 +345,9 @@ private fun OfoqRootApp(
                         if (MouseControlBus.isInAppMouseActive.value) {
                             activity.injectInAppClick()
                         }
+                    }
+                    is MouseActionEvent.Scroll -> {
+                        activity.injectInAppScroll(action.scrollDown)
                     }
                     else -> Unit
                 }
@@ -447,6 +516,9 @@ private fun OfoqRootApp(
                             vpnQueriesProtected = vpnQueriesProtected,
                             sleepTimerRemainingSec = sleepTimerRemainingSec,
                             phonePhotoCount = sharedMedia.count { it.isImage },
+                            updateState = updateState,
+                            currentVersionName = viewModel.appUpdater.currentVersionName(),
+                            currentBuildCode = viewModel.appUpdater.currentVersionCode(),
                             onBack = { viewModel.setTvScreen(TvScreen.HOME) },
                             onSetLanguage = viewModel::setLanguage,
                             onSetWallpaper = viewModel::setWallpaper,
@@ -457,6 +529,11 @@ private fun OfoqRootApp(
                             onBoostRam = viewModel::boostRamNow,
                             onSetSleepTimer = viewModel::setSleepTimerMinutes,
                             onUpdateParentalPin = viewModel::updateParentalPin,
+                            onSetAutoLaunchOnBoot = viewModel::setAutoLaunchOnBoot,
+                            onSaveGithubRepo = viewModel::setGithubUpdateRepo,
+                            onSetAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                            onCheckUpdatesNow = { viewModel.checkForAppUpdates(silentIfUpToDate = false) },
+                            onDownloadInstallUpdate = viewModel::downloadAndInstallUpdate,
                             onSetCity = viewModel::setPrayerCity,
                             onSetCalcMethod = viewModel::setCalculationMethod,
                             onSetHijriOffset = viewModel::setHijriOffset,
@@ -500,16 +577,19 @@ private fun OfoqRootApp(
                         connectedIp = connectedTvIp,
                         remoteSnapshot = remoteSnapshot,
                         discoveredTvs = discoveredTvs,
+                        isScanningTvs = isScanningTvs,
                         pairedTvs = pairedTvs,
                         remoteStatusMessage = remoteStatusMessage,
                         gpsSyncStatus = gpsSyncStatus,
-                        isMouseActive = isMouseActive,
-                        isVpnConnected = isVpnConnected,
+                        isMouseActive = remoteSnapshot?.mouseActive ?: isMouseActive,
+                        isVpnConnected = remoteSnapshot?.vpnConnected ?: isVpnConnected,
                         hasLocationPermission = viewModel.phoneLocationSync.hasLocationPermission(),
                         isUploadingFile = isUploadingFile,
                         transferLogs = transferLogs,
                         aiState = aiState,
                         aiMessages = aiMessages,
+                        userGeminiApiKey = config.userGeminiApiKey,
+                        isFirebaseAiAvailable = viewModel.isFirebaseAiAvailable(),
                         onSelectTab = viewModel::setPhoneTab,
                         onSwitchAppMode = viewModel::setAppMode,
                         onScanTvs = viewModel::rescanLocalTvs,
@@ -519,7 +599,8 @@ private fun OfoqRootApp(
                         onToggleVpn = requestToggleVpn,
                         onApplySchedule = viewModel::applySchedulePreset,
                         onShareUri = viewModel::shareFileToTv,
-                        onSendAiPrompt = viewModel::sendAiPrompt
+                        onSendAiPrompt = viewModel::sendAiPrompt,
+                        onSaveGeminiApiKey = viewModel::setUserGeminiApiKey
                     )
                 }
 
@@ -597,10 +678,12 @@ private fun InAppMouseCursorOverlay(
         }
     }
 
+    // CRITICAL: Use absoluteOffset (physical Left-to-Right pixels) instead of offset()
+    // so Arabic RTL mode NEVER mirrors Left/Right cursor movement or click position!
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(
             modifier = Modifier
-                .offset { IntOffset(cursorX.roundToInt() - 10, cursorY.roundToInt() - 10) }
+                .absoluteOffset { IntOffset(cursorX.roundToInt() - 10, cursorY.roundToInt() - 10) }
                 .size(44.dp)
         ) {
             val tip = Offset(10f, 10f)

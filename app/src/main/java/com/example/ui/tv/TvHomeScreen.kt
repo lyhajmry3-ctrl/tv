@@ -127,6 +127,10 @@ fun TvHomeScreen(
     LaunchedEffect(Unit) {
         runCatching { initialFocus.requestFocus() }
     }
+    // Keep Ofoq TV Home active on Back press instead of dropping back to the old Chinese TV launcher
+    BackHandler(enabled = incomingMediaPreview == null) {
+        runCatching { initialFocus.requestFocus() }
+    }
     val enabledWidgets = remember(widgets) {
         widgets.filter { it.enabled }.sortedBy { it.sortOrder }.map { it.widgetId }
     }

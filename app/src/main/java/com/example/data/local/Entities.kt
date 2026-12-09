@@ -54,7 +54,14 @@ data class TvDashboardConfig(
     val parentalPinEnabled: Boolean = false,
     val parentalPinCode: String = "0000",
     val lockSettingsWithPin: Boolean = true,
-    val lockOriginalOsWithPin: Boolean = true
+    val lockOriginalOsWithPin: Boolean = true,
+    // Launcher Persistence & Auto-Boot
+    val autoLaunchOnBoot: Boolean = true,
+    // In-App GitHub Releases Auto-Updater
+    val githubUpdateRepo: String = "",
+    val autoCheckUpdates: Boolean = true,
+    // Optional Free Personal Gemini API Key (for GitHub-built APKs without Firebase)
+    val userGeminiApiKey: String = ""
 )
 
 @Entity(tableName = "widget_configs")

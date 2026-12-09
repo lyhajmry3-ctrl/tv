@@ -50,6 +50,7 @@ import com.example.data.local.WidgetConfigEntity
 import com.example.domain.PrayerTimeEngine
 import com.example.domain.ScreensaverCatalog
 import com.example.domain.ScreensaverCategory
+import com.example.network.RemoteTvSnapshot
 import com.example.ui.components.GlassCard
 import com.example.ui.components.wallpaperDrawableForKey
 import com.example.ui.i18n.LocalAppStrings
@@ -63,6 +64,7 @@ import org.json.JSONObject
 fun PhoneCustomizeTab(
     config: TvDashboardConfig,
     widgets: List<WidgetConfigEntity>,
+    remoteSnapshot: RemoteTvSnapshot?,
     schedules: List<DailyScheduleEntity>,
     onSendCommand: (String, JSONObject) -> Unit,
     onApplySchedule: (DailyScheduleEntity) -> Unit
@@ -70,6 +72,24 @@ fun PhoneCustomizeTab(
     val strings = LocalAppStrings.current
     var noteTitle by remember { mutableStateOf("") }
     var noteBody by remember { mutableStateOf("") }
+
+    val activeWallpaper = remoteSnapshot?.wallpaperKey ?: config.wallpaperKey
+    val activeAccent = remoteSnapshot?.accentKey ?: config.accentKey
+    val activeLang = remoteSnapshot?.languageCode ?: config.languageCode
+    val activeCity = remoteSnapshot?.cityKey ?: config.cityKey
+    val activeAmbient = remoteSnapshot?.isAmbientMode ?: config.isAmbientMode
+    val activeSsTimeout = remoteSnapshot?.screensaverTimeoutMinutes ?: config.screensaverTimeoutMinutes
+    val activeSsSlideSec = remoteSnapshot?.screensaverSlideSeconds ?: config.screensaverSlideSeconds
+    val activeSsCatsCsv = remoteSnapshot?.screensaverCategoriesCsv ?: config.screensaverCategoriesCsv
+    val activeSsPhonePhotos = remoteSnapshot?.screensaverIncludePhonePhotos ?: config.screensaverIncludePhonePhotos
+    val activeSsKenBurns = remoteSnapshot?.screensaverKenBurns ?: config.screensaverKenBurns
+    val activeSsBurnIn = remoteSnapshot?.screensaverBurnInProtection ?: config.screensaverBurnInProtection
+
+    val effectiveWidgets: List<Pair<String, Boolean>> = if (remoteSnapshot != null && remoteSnapshot.widgets.isNotEmpty()) {
+        remoteSnapshot.widgets
+    } else {
+        widgets.sortedBy { it.sortOrder }.map { it.widgetId to it.enabled }
+    }
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -81,15 +101,14 @@ fun PhoneCustomizeTab(
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(strings.widgetsVisibility, style = MaterialTheme.typography.titleLarge, color = Color.White)
-                    val sorted = widgets.sortedBy { it.sortOrder }
-                    sorted.forEachIndexed { idx, w ->
+                    effectiveWidgets.forEachIndexed { idx, (widgetId, isEnabled) ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = widgetDisplayName(w.widgetId, strings),
+                                text = widgetDisplayName(widgetId, strings),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = Color.White,
                                 modifier = Modifier.weight(1f)
@@ -99,29 +118,29 @@ fun PhoneCustomizeTab(
                                 onClick = {
                                     onSendCommand(
                                         "MOVE_WIDGET",
-                                        JSONObject().put("widgetId", w.widgetId).put("moveUp", true)
+                                        JSONObject().put("widgetId", widgetId).put("moveUp", true)
                                     )
                                 }
                             ) {
                                 Icon(OfoqIcons.ArrowUp, contentDescription = "Move Up", tint = if (idx > 0) Color.White else TextSecondary)
                             }
                             IconButton(
-                                enabled = idx < sorted.lastIndex,
+                                enabled = idx < effectiveWidgets.lastIndex,
                                 onClick = {
                                     onSendCommand(
                                         "MOVE_WIDGET",
-                                        JSONObject().put("widgetId", w.widgetId).put("moveUp", false)
+                                        JSONObject().put("widgetId", widgetId).put("moveUp", false)
                                     )
                                 }
                             ) {
-                                Icon(OfoqIcons.ArrowDown, contentDescription = "Move Down", tint = if (idx < sorted.lastIndex) Color.White else TextSecondary)
+                                Icon(OfoqIcons.ArrowDown, contentDescription = "Move Down", tint = if (idx < effectiveWidgets.lastIndex) Color.White else TextSecondary)
                             }
                             Switch(
-                                checked = w.enabled,
+                                checked = isEnabled,
                                 onCheckedChange = { enabled ->
                                     onSendCommand(
                                         "TOGGLE_WIDGET",
-                                        JSONObject().put("widgetId", w.widgetId).put("enabled", enabled)
+                                        JSONObject().put("widgetId", widgetId).put("enabled", enabled)
                                     )
                                 }
                             )
@@ -191,7 +210,7 @@ fun PhoneCustomizeTab(
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(wallpapers) { (key, ar, en) ->
-                            val selected = config.wallpaperKey == key
+                            val selected = activeWallpaper == key
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
@@ -222,7 +241,7 @@ fun PhoneCustomizeTab(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(OfoqAccent.entries) { accent ->
                             FilterChip(
-                                selected = config.accentKey == accent.key,
+                                selected = activeAccent == accent.key,
                                 onClick = { onSendCommand("SET_ACCENT", JSONObject().put("accentKey", accent.key)) },
                                 label = { Text(if (strings.isArabic) accent.labelAr else accent.labelEn) },
                                 leadingIcon = {
@@ -234,12 +253,12 @@ fun PhoneCustomizeTab(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FilterChip(
-                            selected = config.languageCode == "ar",
+                            selected = activeLang == "ar",
                             onClick = { onSendCommand("SET_LANGUAGE", JSONObject().put("language", "ar")) },
                             label = { Text("العربية") }
                         )
                         FilterChip(
-                            selected = config.languageCode == "en",
+                            selected = activeLang == "en",
                             onClick = { onSendCommand("SET_LANGUAGE", JSONObject().put("language", "en")) },
                             label = { Text("English") }
                         )
@@ -249,7 +268,7 @@ fun PhoneCustomizeTab(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(PrayerTimeEngine.cities) { city ->
                             FilterChip(
-                                selected = config.cityKey == city.key,
+                                selected = activeCity == city.key,
                                 onClick = { onSendCommand("SET_PRAYER_CITY", JSONObject().put("cityKey", city.key)) },
                                 label = { Text(if (strings.isArabic) city.nameAr else city.nameEn) }
                             )
@@ -278,11 +297,11 @@ fun PhoneCustomizeTab(
                         }
                         OutlinedButton(
                             onClick = {
-                                onSendCommand("SET_AMBIENT", JSONObject().put("enabled", !config.isAmbientMode))
+                                onSendCommand("SET_AMBIENT", JSONObject().put("enabled", !activeAmbient))
                             }
                         ) {
                             Text(
-                                if (config.isAmbientMode) {
+                                if (activeAmbient) {
                                     if (strings.isArabic) "إيقاف" else "Stop"
                                 } else {
                                     if (strings.isArabic) "تشغيل الآن" else "Start Now"
@@ -299,7 +318,7 @@ fun PhoneCustomizeTab(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(listOf(0, 1, 3, 5, 10, 15)) { mins ->
                             FilterChip(
-                                selected = config.screensaverTimeoutMinutes == mins,
+                                selected = activeSsTimeout == mins,
                                 onClick = {
                                     onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("timeoutMinutes", mins))
                                 },
@@ -316,13 +335,13 @@ fun PhoneCustomizeTab(
                         }
                     }
 
-                    val selectedCats = ScreensaverCategory.parseCsv(config.screensaverCategoriesCsv)
+                    val selectedCats = ScreensaverCategory.parseCsv(activeSsCatsCsv)
                     val totalSlides = ScreensaverCatalog.countForCategories(
-                        categoriesCsv = config.screensaverCategoriesCsv,
-                        includePhonePhotos = config.screensaverIncludePhonePhotos,
+                        categoriesCsv = activeSsCatsCsv,
+                        includePhonePhotos = activeSsPhonePhotos,
                         phonePhotoCount = 0
                     )
-                    val estMin = ((totalSlides * config.screensaverSlideSeconds) / 60).coerceAtLeast(1)
+                    val estMin = ((totalSlides * activeSsSlideSec) / 60).coerceAtLeast(1)
 
                     Text(
                         text = if (strings.isArabic) {
@@ -362,7 +381,7 @@ fun PhoneCustomizeTab(
                             modifier = Modifier.weight(1f)
                         )
                         Switch(
-                            checked = config.screensaverIncludePhonePhotos,
+                            checked = activeSsPhonePhotos,
                             onCheckedChange = { v ->
                                 onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("includePhonePhotos", v))
                             }
@@ -381,7 +400,7 @@ fun PhoneCustomizeTab(
                             modifier = Modifier.weight(1f)
                         )
                         Switch(
-                            checked = config.screensaverKenBurns,
+                            checked = activeSsKenBurns,
                             onCheckedChange = { v ->
                                 onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("kenBurns", v))
                             }
@@ -400,7 +419,7 @@ fun PhoneCustomizeTab(
                             modifier = Modifier.weight(1f)
                         )
                         Switch(
-                            checked = config.screensaverBurnInProtection,
+                            checked = activeSsBurnIn,
                             onCheckedChange = { v ->
                                 onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("burnInProtection", v))
                             }

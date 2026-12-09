@@ -14,6 +14,7 @@ sealed interface MouseActionEvent {
     data class Move(val dx: Float, val dy: Float) : MouseActionEvent
     data object Click : MouseActionEvent
     data class Scroll(val scrollDown: Boolean) : MouseActionEvent
+    data class GlobalAction(val actionId: Int) : MouseActionEvent
 }
 
 object MouseControlBus {
@@ -21,6 +22,10 @@ object MouseControlBus {
     private const val KEY_MOUSE = "mouse_toggle_key"
     private const val KEY_NET = "network_shortcut_key"
     private const val KEY_SPEED = "mouse_speed"
+
+    const val BOOT_PREFS_NAME = "ofoq_boot_prefs"
+    const val KEY_AUTO_LAUNCH_BOOT = "auto_launch_on_boot"
+    const val KEY_LAST_APP_MODE = "last_app_mode"
 
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
@@ -49,8 +54,26 @@ object MouseControlBus {
     private val _mouseSpeed = MutableStateFlow(3) // 1..5
     val mouseSpeed: StateFlow<Int> = _mouseSpeed.asStateFlow()
 
-    private val _actions = MutableSharedFlow<MouseActionEvent>(extraBufferCapacity = 32)
+    private val _actions = MutableSharedFlow<MouseActionEvent>(extraBufferCapacity = 64)
     val actions: SharedFlow<MouseActionEvent> = _actions.asSharedFlow()
+
+    // Real TV KeyEvent bridge from Phone Remote -> MainActivity
+    private val _remoteKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 64)
+    val remoteKeyEvents: SharedFlow<Int> = _remoteKeyEvents.asSharedFlow()
+
+    // Unified last user interaction timestamp across hardware keys, touch, mouse service & phone remote
+    @Volatile
+    var lastInteractionMs: Long = System.currentTimeMillis()
+        private set
+
+    fun notifyUserInteraction() {
+        lastInteractionMs = System.currentTimeMillis()
+    }
+
+    fun dispatchRemoteKey(keyCode: Int) {
+        notifyUserInteraction()
+        _remoteKeyEvents.tryEmit(keyCode)
+    }
 
     fun setServiceRunning(running: Boolean) {
         _isServiceRunning.value = running
@@ -61,17 +84,20 @@ object MouseControlBus {
     }
 
     fun setGlobalMouseActive(active: Boolean) {
+        notifyUserInteraction()
         _isGlobalMouseActive.value = active
         if (active) _isInAppMouseActive.value = false
         syncCombinedActive()
     }
 
     fun setInAppMouseActive(active: Boolean) {
+        notifyUserInteraction()
         _isInAppMouseActive.value = active
         syncCombinedActive()
     }
 
     fun setCapturingKey(capturing: Boolean) {
+        notifyUserInteraction()
         _isCapturingKey.value = capturing
     }
 
@@ -91,6 +117,23 @@ object MouseControlBus {
             ?.apply()
     }
 
+    fun saveAutoLaunchOnBoot(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_LAUNCH_BOOT, enabled)
+            .apply()
+    }
+
+    fun saveLastAppMode(context: Context, modeName: String) {
+        context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_APP_MODE, modeName)
+            .apply()
+    }
+
+    fun loadLastAppMode(context: Context): String? {
+        return context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_APP_MODE, null)
+    }
+
     fun loadSettings(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.contains(KEY_MOUSE)) {
@@ -105,6 +148,7 @@ object MouseControlBus {
     }
 
     fun dispatch(action: MouseActionEvent) {
+        notifyUserInteraction()
         _actions.tryEmit(action)
     }
 

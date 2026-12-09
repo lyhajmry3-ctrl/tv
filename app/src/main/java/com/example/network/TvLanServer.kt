@@ -3,10 +3,12 @@ package com.example.network
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -15,6 +17,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -23,7 +28,10 @@ import java.nio.charset.StandardCharsets
 
 private const val TAG = "TvLanServer"
 const val OFOQ_LAN_PORT = 8765
+const val OFOQ_UDP_DISCOVERY_PORT = 8766
 const val OFOQ_NSD_SERVICE_TYPE = "_ofoqtv._tcp."
+const val OFOQ_DISCOVERY_PROBE = "OFOQ_TV_DISCOVER_V1"
+const val OFOQ_DISCOVERY_REPLY_PREFIX = "OFOQ_TV_HERE_V1|"
 
 data class ReceivedFilePayload(
     val fileName: String,
@@ -37,46 +45,60 @@ data class ReceivedFilePayload(
 class TvLanServer(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val tvNameProvider: () -> String = { "Ofoq TV" },
     private val statusProvider: suspend () -> JSONObject,
     private val commandHandler: suspend (action: String, payload: JSONObject) -> Pair<Boolean, String>,
     private val fileHandler: suspend (ReceivedFilePayload) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
+    private var udpSocket: DatagramSocket? = null
     private var serverJob: Job? = null
+    private var udpJob: Job? = null
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+
     @Volatile
     var isRunning: Boolean = false
         private set
 
     fun start(serviceName: String = "OfoqTV") {
         if (isRunning) return
+        startUdpDiscoveryResponder()
         serverJob = scope.launch(Dispatchers.IO) {
-            try {
-                val socket = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(OFOQ_LAN_PORT))
-                }
-                serverSocket = socket
-                isRunning = true
-                registerNsd(serviceName)
-                Log.d(TAG, "Local LAN server listening on port $OFOQ_LAN_PORT")
+            var attempt = 0
+            while (isActive && attempt < 5) {
+                attempt++
+                try {
+                    val socket = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress("0.0.0.0", OFOQ_LAN_PORT))
+                    }
+                    serverSocket = socket
+                    isRunning = true
+                    registerNsd(serviceName)
+                    Log.d(TAG, "Local LAN server listening on 0.0.0.0:$OFOQ_LAN_PORT")
 
-                while (isActive && !socket.isClosed) {
-                    val client = try {
-                        socket.accept()
-                    } catch (_: Exception) {
-                        break
+                    while (isActive && !socket.isClosed) {
+                        val client = try {
+                            socket.accept()
+                        } catch (_: Exception) {
+                            break
+                        }
+                        launch(Dispatchers.IO) {
+                            handleClient(client)
+                        }
                     }
-                    launch(Dispatchers.IO) {
-                        handleClient(client)
-                    }
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, "LAN server bind/accept error (attempt $attempt)", e)
+                    isRunning = false
+                    runCatching { serverSocket?.close() }
+                    serverSocket = null
+                    delay(1_500L)
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "LAN server error", e)
-            } finally {
-                isRunning = false
             }
+            isRunning = false
         }
     }
 
@@ -85,8 +107,76 @@ class TvLanServer(
         unregisterNsd()
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { udpSocket?.close() }
+        udpSocket = null
+        releaseMulticastLock()
         serverJob?.cancel()
         serverJob = null
+        udpJob?.cancel()
+        udpJob = null
+    }
+
+    private fun startUdpDiscoveryResponder() {
+        udpJob?.cancel()
+        udpJob = scope.launch(Dispatchers.IO) {
+            acquireMulticastLock()
+            try {
+                val sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(InetSocketAddress("0.0.0.0", OFOQ_UDP_DISCOVERY_PORT))
+                }
+                udpSocket = sock
+                val buf = ByteArray(512)
+                Log.d(TAG, "UDP discovery responder listening on port $OFOQ_UDP_DISCOVERY_PORT")
+                while (isActive && !sock.isClosed) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    try {
+                        sock.receive(packet)
+                        val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
+                        if (msg.startsWith(OFOQ_DISCOVERY_PROBE)) {
+                            val name = tvNameProvider().replace("|", " ").ifBlank { "Ofoq TV" }
+                            val replyBytes = "$OFOQ_DISCOVERY_REPLY_PREFIX$name|$OFOQ_LAN_PORT"
+                                .toByteArray(StandardCharsets.UTF_8)
+                            val reply = DatagramPacket(
+                                replyBytes,
+                                replyBytes.size,
+                                packet.address,
+                                packet.port
+                            )
+                            sock.send(reply)
+                        }
+                    } catch (_: Exception) {
+                        if (sock.isClosed) break
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "UDP discovery responder failed to bind", e)
+            }
+        }
+    }
+
+    private fun acquireMulticastLock() {
+        runCatching {
+            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            if (multicastLock == null) {
+                multicastLock = wifi.createMulticastLock("OfoqTvServerLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        }
+        multicastLock = null
     }
 
     private fun registerNsd(serviceName: String) {

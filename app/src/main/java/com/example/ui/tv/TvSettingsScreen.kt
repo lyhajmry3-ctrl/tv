@@ -30,9 +30,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.TvDashboardConfig
 import com.example.data.local.WidgetConfigEntity
 import com.example.data.local.WidgetIds
+import com.example.domain.AppUpdateState
 import com.example.domain.CalcMethod
 import com.example.domain.DeviceTelemetry
 import com.example.domain.PrayerTimeEngine
@@ -85,6 +88,7 @@ import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OfoqAccent
 import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.TextSecondary
 
@@ -100,6 +104,9 @@ fun TvSettingsScreen(
     vpnQueriesProtected: Long,
     sleepTimerRemainingSec: Int,
     phonePhotoCount: Int,
+    updateState: AppUpdateState,
+    currentVersionName: String,
+    currentBuildCode: Int,
     onBack: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetWallpaper: (String) -> Unit,
@@ -110,6 +117,11 @@ fun TvSettingsScreen(
     onBoostRam: () -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     onUpdateParentalPin: (enabled: Boolean?, pinCode: String?, lockSettings: Boolean?, lockOriginalOs: Boolean?) -> Unit,
+    onSetAutoLaunchOnBoot: (Boolean) -> Unit,
+    onSaveGithubRepo: (String) -> Unit,
+    onSetAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckUpdatesNow: () -> Unit,
+    onDownloadInstallUpdate: () -> Unit,
     onSetCity: (String) -> Unit,
     onSetCalcMethod: (String) -> Unit,
     onSetHijriOffset: (Int) -> Unit,
@@ -146,6 +158,7 @@ fun TvSettingsScreen(
     var captureTarget by remember { mutableStateOf<String?>(null) } // "MOUSE" or "NETWORK"
     var showSetPinModal by remember { mutableStateOf(false) }
     var customDnsInput by remember(config.customDnsServer) { mutableStateOf(config.customDnsServer) }
+    var githubRepoInput by remember(config.githubUpdateRepo) { mutableStateOf(config.githubUpdateRepo) }
     val initialFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -369,13 +382,25 @@ fun TvSettingsScreen(
                                 }
                             }
 
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Text(
                                     text = if (strings.isArabic) "سرعة المؤشر: ${config.mouseSpeed}" else "Cursor Speed: ${config.mouseSpeed}",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = Color.White
                                 )
-                                Spacer(Modifier.width(10.dp))
+                                OutlinedButton(
+                                    onClick = { onSetMouseSpeed((config.mouseSpeed - 1).coerceAtLeast(1)) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .tvFocusFrame(label = if (strings.isArabic) "تبطيء الماوس" else "Slower Mouse", shape = RoundedCornerShape(12.dp))
+                                        .testTag("mouse_speed_minus_btn")
+                                ) {
+                                    Text("−", style = MaterialTheme.typography.titleMedium)
+                                }
                                 Slider(
                                     value = config.mouseSpeed.toFloat(),
                                     onValueChange = { onSetMouseSpeed(it.toInt()) },
@@ -383,6 +408,15 @@ fun TvSettingsScreen(
                                     steps = 3,
                                     modifier = Modifier.weight(1f)
                                 )
+                                OutlinedButton(
+                                    onClick = { onSetMouseSpeed((config.mouseSpeed + 1).coerceAtMost(5)) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .tvFocusFrame(label = if (strings.isArabic) "تسريع الماوس" else "Faster Mouse", shape = RoundedCornerShape(12.dp))
+                                        .testTag("mouse_speed_plus_btn")
+                                ) {
+                                    Text("+", style = MaterialTheme.typography.titleMedium)
+                                }
                             }
                         }
                     }
@@ -759,14 +793,314 @@ fun TvSettingsScreen(
                     }
                 }
 
-                // 7. Safe Original Factory OS Fallback
+                // 7. GitHub Releases In-App Auto-Updater
                 item {
-                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_original_os_card")) {
+                    val hasUpdate = updateState is AppUpdateState.UpdateAvailable || updateState is AppUpdateState.ReadyToInstall
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_updater_card"),
+                        isHighlighted = hasUpdate
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    OfoqIcons.Refresh,
+                                    contentDescription = null,
+                                    tint = if (hasUpdate) AccentEmerald else MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (strings.isArabic) "التحديث التلقائي للتطبيق (GitHub Releases)" else "In-App Auto-Updater (GitHub Releases)",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (strings.isArabic) {
+                                            "الإصدار المثبّت حالياً: v$currentVersionName • رقم البناء #$currentBuildCode"
+                                        } else {
+                                            "Installed version: v$currentVersionName • Build #$currentBuildCode"
+                                        },
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = if (strings.isArabic) {
+                                    "أدخل اسم مستودع GitHub مرة واحدة (مثل username/ofoq-tv). عند رفع أي إصدار جديد على GitHub سيكتشفه التلفاز وينزّله ويثبّته فوق النسخة القديمة تلقائياً بدون حذف بياناتك."
+                                } else {
+                                    "Enter your GitHub repository once (e.g. username/ofoq-tv). Whenever you publish a new GitHub Release, the TV downloads and installs it seamlessly over the old app."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = githubRepoInput,
+                                    onValueChange = { githubRepoInput = it },
+                                    placeholder = { Text("username/repo") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("github_repo_input")
+                                )
+                                val saveRepoLabel = if (strings.isArabic) "حفظ المستودع" else "Save Repo"
+                                Button(
+                                    onClick = { onSaveGithubRepo(githubRepoInput) },
+                                    modifier = Modifier
+                                        .tvFocusFrame(label = saveRepoLabel, shape = RoundedCornerShape(24.dp))
+                                        .testTag("save_github_repo_btn")
+                                ) {
+                                    Text(saveRepoLabel, maxLines = 1)
+                                }
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "الفحص التلقائي للتحديثات عند فتح أفق TV" else "Automatically Check for Updates on Launch",
+                                checked = config.autoCheckUpdates,
+                                onCheckedChange = onSetAutoCheckUpdates
+                            )
+
+                            // Live Update State Panel
+                            when (val st = updateState) {
+                                AppUpdateState.Idle -> Unit
+
+                                AppUpdateState.Checking -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(vertical = 4.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = if (strings.isArabic) "جارٍ التحقق من أحدث إصدار على GitHub..." else "Checking GitHub for the latest release...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                is AppUpdateState.UpToDate -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(OfoqIcons.CheckCircle, contentDescription = null, tint = StatusOnline)
+                                        Text(
+                                            text = if (strings.isArabic) {
+                                                "أنت تستخدم أحدث إصدار بالفعل (${st.latestTag})"
+                                            } else {
+                                                "You are already on the latest version (${st.latestTag})"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = StatusOnline
+                                        )
+                                    }
+                                }
+
+                                is AppUpdateState.UpdateAvailable -> {
+                                    val sizeMb = String.format(java.util.Locale.US, "%.1f MB", st.apkSizeBytes / (1024f * 1024f))
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(AccentEmerald.copy(alpha = 0.14f))
+                                            .border(1.dp, AccentEmerald.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                            .padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = if (strings.isArabic) {
+                                                "🚀 تحديث جديد متوفر: ${st.latestTag} ($sizeMb)"
+                                            } else {
+                                                "🚀 New Update Available: ${st.latestTag} ($sizeMb)"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = AccentEmerald
+                                        )
+                                        if (st.releaseNotes.isNotBlank()) {
+                                            Text(
+                                                text = st.releaseNotes,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color.White,
+                                                maxLines = 3
+                                            )
+                                        }
+                                        val downloadLbl = if (strings.isArabic) "تنزيل وتثبيت التحديث الآن" else "Download & Install Update"
+                                        Button(
+                                            onClick = onDownloadInstallUpdate,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = AccentEmerald,
+                                                contentColor = ObsidianBg
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .tvFocusFrame(label = downloadLbl, shape = RoundedCornerShape(24.dp))
+                                                .testTag("download_install_update_btn")
+                                        ) {
+                                            Icon(OfoqIcons.Refresh, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(downloadLbl)
+                                        }
+                                    }
+                                }
+
+                                is AppUpdateState.Downloading -> {
+                                    val dlText = String.format(
+                                        java.util.Locale.US,
+                                        "%.1f / %.1f MB (%d%%)",
+                                        st.downloadedMb,
+                                        st.totalMb,
+                                        st.progressPercent
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = if (strings.isArabic) "جارٍ تنزيل الإصدار ${st.latestTag}... $dlText"
+                                            else "Downloading ${st.latestTag}... $dlText",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { (st.progressPercent / 100f).coerceIn(0f, 1f) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(4.dp)),
+                                            color = AccentEmerald
+                                        )
+                                    }
+                                }
+
+                                is AppUpdateState.ReadyToInstall -> {
+                                    val installLbl = if (strings.isArabic) "تثبيت التحديث الجاهز (${st.latestTag})" else "Install Ready Update (${st.latestTag})"
+                                    Button(
+                                        onClick = onDownloadInstallUpdate,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = StatusOnline,
+                                            contentColor = ObsidianBg
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .tvFocusFrame(label = installLbl, shape = RoundedCornerShape(24.dp))
+                                            .testTag("install_ready_update_btn")
+                                    ) {
+                                        Icon(OfoqIcons.CheckCircle, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(installLbl)
+                                    }
+                                }
+
+                                is AppUpdateState.Error -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(OfoqIcons.Warning, contentDescription = null, tint = StatusError)
+                                        Text(
+                                            text = st.message,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = StatusError
+                                        )
+                                    }
+                                }
+                            }
+
+                            val checkNowLbl = if (strings.isArabic) "فحص التحديثات الآن" else "Check for Updates Now"
+                            OutlinedButton(
+                                onClick = onCheckUpdatesNow,
+                                enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusFrame(label = checkNowLbl, shape = RoundedCornerShape(24.dp))
+                                    .testTag("check_updates_now_btn")
+                            ) {
+                                Icon(OfoqIcons.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(checkNowLbl)
+                            }
+                        }
+                    }
+                }
+
+                // 8. Default Launcher Lock-In & Safe Original Factory OS Fallback
+                item {
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth().testTag("settings_original_os_card"),
+                        isHighlighted = !telemetry.isDefaultHomeLauncher
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(OfoqIcons.Lock, contentDescription = null, tint = AccentAmber)
-                                Text(text = strings.originalSystemTitle, style = MaterialTheme.typography.titleLarge, color = AccentAmber)
+                                Icon(
+                                    OfoqIcons.Home,
+                                    contentDescription = null,
+                                    tint = if (telemetry.isDefaultHomeLauncher) StatusOnline else AccentAmber
+                                )
+                                Text(
+                                    text = if (strings.isArabic) "تثبيت واجهة أفق TV والنظام الأصلي" else strings.originalSystemTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = if (telemetry.isDefaultHomeLauncher) StatusOnline else AccentAmber
+                                )
                             }
+
+                            // Default Home Launcher Status Badge
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (telemetry.isDefaultHomeLauncher) StatusOnline.copy(alpha = 0.14f)
+                                        else AccentAmber.copy(alpha = 0.14f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (telemetry.isDefaultHomeLauncher) StatusOnline.copy(alpha = 0.5f)
+                                        else AccentAmber.copy(alpha = 0.5f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (telemetry.isDefaultHomeLauncher) OfoqIcons.CheckCircle else OfoqIcons.Warning,
+                                    contentDescription = null,
+                                    tint = if (telemetry.isDefaultHomeLauncher) StatusOnline else AccentAmber
+                                )
+                                Text(
+                                    text = if (telemetry.isDefaultHomeLauncher) {
+                                        if (strings.isArabic) "✓ أفق TV مثبّت كواجهة افتراضية دائمة — لن يعود التلفاز للواجهة القديمة عند الضغط على Home أو الرجوع."
+                                        else "✓ Ofoq TV is set as your permanent Default Home Launcher."
+                                    } else {
+                                        if (strings.isArabic) "⚠ أفق TV ليس الواجهة الافتراضية بعد — اضغط (تعيين كواجهة افتراضية) واختر أفق TV دائماً (Always) حتى لا يعود للواجهة الصينية."
+                                        else "⚠ Ofoq TV is not your default launcher yet — tap Set as Default and choose Always."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White
+                                )
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "تشغيل أفق TV تلقائياً فور إقلاع التلفاز" else "Auto-Launch Ofoq TV on TV Boot",
+                                checked = config.autoLaunchOnBoot,
+                                onCheckedChange = onSetAutoLaunchOnBoot
+                            )
+
                             Text(text = strings.originalSystemSubtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                             if (telemetry.fallbackLauncherLabel != null) {
                                 Text(
@@ -777,19 +1111,11 @@ fun TvSettingsScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
-                                    onClick = onReturnOriginalOs,
-                                    colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = ObsidianBg),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .tvFocusFrame(label = strings.switchToOriginalOs, shape = RoundedCornerShape(24.dp))
-                                        .testTag("return_original_os_btn")
-                                ) {
-                                    Icon(OfoqIcons.Swap, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(strings.switchToOriginalOs, maxLines = 1)
-                                }
-                                OutlinedButton(
                                     onClick = onOpenHomeChooser,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (telemetry.isDefaultHomeLauncher) MaterialTheme.colorScheme.primary else AccentEmerald,
+                                        contentColor = ObsidianBg
+                                    ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .tvFocusFrame(label = strings.setAsDefaultLauncher, shape = RoundedCornerShape(24.dp))
@@ -798,6 +1124,17 @@ fun TvSettingsScreen(
                                     Icon(OfoqIcons.Home, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
                                     Text(strings.setAsDefaultLauncher, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onReturnOriginalOs,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = strings.switchToOriginalOs, shape = RoundedCornerShape(24.dp))
+                                        .testTag("return_original_os_btn")
+                                ) {
+                                    Icon(OfoqIcons.Swap, contentDescription = null, tint = AccentAmber)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.switchToOriginalOs, color = AccentAmber, maxLines = 1)
                                 }
                             }
                         }
@@ -918,12 +1255,30 @@ fun TvSettingsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(OfoqIcons.VolumeUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Text(strings.volume, style = MaterialTheme.typography.labelLarge, color = Color.White)
+                                OutlinedButton(
+                                    onClick = { onSetVolume((telemetry.volumePercent - 10).coerceAtLeast(0)) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .tvFocusFrame(label = if (strings.isArabic) "خفض الصوت" else "Volume Down", shape = RoundedCornerShape(12.dp))
+                                        .testTag("settings_volume_minus_btn")
+                                ) {
+                                    Text("−", style = MaterialTheme.typography.titleMedium)
+                                }
                                 Slider(
                                     value = telemetry.volumePercent.toFloat(),
                                     onValueChange = { onSetVolume(it.toInt()) },
                                     valueRange = 0f..100f,
                                     modifier = Modifier.weight(1f)
                                 )
+                                OutlinedButton(
+                                    onClick = { onSetVolume((telemetry.volumePercent + 10).coerceAtMost(100)) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .tvFocusFrame(label = if (strings.isArabic) "رفع الصوت" else "Volume Up", shape = RoundedCornerShape(12.dp))
+                                        .testTag("settings_volume_plus_btn")
+                                ) {
+                                    Text("+", style = MaterialTheme.typography.titleMedium)
+                                }
                                 Text("${telemetry.volumePercent}%", fontFamily = SpaceGroteskFontFamily, color = Color.White)
                             }
                         }

@@ -15,7 +15,7 @@ import androidx.room.RoomDatabase
         PairedTvEntity::class,
         SharedMediaEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class OfoqDatabase : RoomDatabase() {

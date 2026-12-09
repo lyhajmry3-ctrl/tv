@@ -4,12 +4,21 @@ import android.content.Context
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.provider.OpenableColumns
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,7 +28,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import okio.source
 import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "PhoneLanClient"
@@ -41,6 +57,14 @@ data class RemoteTvSnapshot(
     val volumePercent: Int,
     val isMuted: Boolean,
     val mediaCount: Int,
+    val vpnConnected: Boolean = false,
+    val mouseActive: Boolean = false,
+    val screensaverTimeoutMinutes: Int = 3,
+    val screensaverSlideSeconds: Int = 18,
+    val screensaverCategoriesCsv: String = "NATURE,SACRED,LANDMARKS,SHAPES",
+    val screensaverIncludePhonePhotos: Boolean = true,
+    val screensaverKenBurns: Boolean = true,
+    val screensaverBurnInProtection: Boolean = true,
     val widgets: List<Pair<String, Boolean>>,
     val apps: List<Pair<String, String>> // packageName to label
 )
@@ -48,50 +72,169 @@ data class RemoteTvSnapshot(
 class PhoneLanClient(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val _discoveredTvs = MutableStateFlow<List<DiscoveredTv>>(emptyList())
     val discoveredTvs: StateFlow<List<DiscoveredTv>> = _discoveredTvs.asStateFlow()
 
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
     private var nsdManager: NsdManager? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
-    private var isDiscovering = false
+    private var isNsdDiscovering = false
+    private var activeScanJob: Job? = null
 
-    fun startDiscovery() {
-        if (isDiscovering) return
+    fun startDiscovery(scope: CoroutineScope, selfLocalIp: String? = null) {
+        startNsdDiscovery(selfLocalIp)
+        activeScanJob?.cancel()
+        activeScanJob = scope.launch(Dispatchers.IO) {
+            _isScanning.value = true
+            try {
+                // Layer 1 (Fastest ~50ms): UDP Broadcast Probe across LAN
+                runUdpBroadcastProbe(selfLocalIp)
+                // Layer 2 (~1.5s): Parallel /24 subnet scan on port 8765 for routers that block broadcast/mDNS
+                if (!selfLocalIp.isNullOrBlank() && selfLocalIp != "127.0.0.1") {
+                    runFastSubnetScan(selfLocalIp)
+                }
+            } finally {
+                _isScanning.value = false
+            }
+        }
+    }
+
+    private fun addDiscoveredTv(tv: DiscoveredTv, selfLocalIp: String?) {
+        if (tv.hostIp.isBlank() || tv.hostIp == "127.0.0.1" || tv.hostIp == selfLocalIp) return
+        val current = _discoveredTvs.value.filterNot { it.hostIp == tv.hostIp }
+        _discoveredTvs.value = current + tv
+    }
+
+    private suspend fun runUdpBroadcastProbe(selfLocalIp: String?) = withContext(Dispatchers.IO) {
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val lock = runCatching {
+            wifi?.createMulticastLock("OfoqPhoneDiscoverLock")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+
+        try {
+            DatagramSocket().use { sock ->
+                sock.broadcast = true
+                sock.soTimeout = 450
+                val probeBytes = OFOQ_DISCOVERY_PROBE.toByteArray(StandardCharsets.UTF_8)
+                val targets = buildList {
+                    add("255.255.255.255")
+                    if (!selfLocalIp.isNullOrBlank() && selfLocalIp.count { it == '.' } == 3) {
+                        val prefix = selfLocalIp.substringBeforeLast('.')
+                        add("$prefix.255")
+                    }
+                }.distinct()
+
+                repeat(2) { round ->
+                    targets.forEach { target ->
+                        runCatching {
+                            val packet = DatagramPacket(
+                                probeBytes,
+                                probeBytes.size,
+                                InetAddress.getByName(target),
+                                OFOQ_UDP_DISCOVERY_PORT
+                            )
+                            sock.send(packet)
+                        }
+                    }
+                    val deadline = System.currentTimeMillis() + 550L
+                    val buf = ByteArray(512)
+                    while (isActive && System.currentTimeMillis() < deadline) {
+                        try {
+                            val reply = DatagramPacket(buf, buf.size)
+                            sock.receive(reply)
+                            val ip = reply.address?.hostAddress ?: continue
+                            val text = String(reply.data, 0, reply.length, StandardCharsets.UTF_8).trim()
+                            if (text.startsWith(OFOQ_DISCOVERY_REPLY_PREFIX)) {
+                                val rest = text.removePrefix(OFOQ_DISCOVERY_REPLY_PREFIX).split("|")
+                                val name = rest.getOrNull(0)?.ifBlank { "Ofoq TV" } ?: "Ofoq TV"
+                                val port = rest.getOrNull(1)?.toIntOrNull() ?: OFOQ_LAN_PORT
+                                addDiscoveredTv(DiscoveredTv(name = name, hostIp = ip, port = port), selfLocalIp)
+                            }
+                        } catch (_: SocketTimeoutException) {
+                            break
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                    if (round == 0 && _discoveredTvs.value.isEmpty()) {
+                        delay(150L)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "UDP discovery probe failed", e)
+        } finally {
+            runCatching { if (lock?.isHeld == true) lock.release() }
+        }
+    }
+
+    private suspend fun runFastSubnetScan(selfLocalIp: String) = coroutineScope {
+        if (selfLocalIp.count { it == '.' } != 3) return@coroutineScope
+        val prefix = selfLocalIp.substringBeforeLast('.')
+        val hosts = (1..254).map { "$prefix.$it" }.filter { it != selfLocalIp }
+        // Probe in batches of 36 so total scan takes ~1.2–1.8 seconds without exhausting sockets
+        hosts.chunked(36).forEach { batch ->
+            if (!isActive) return@coroutineScope
+            batch.map { candidateIp ->
+                async(Dispatchers.IO) {
+                    val open = runCatching {
+                        Socket().use { s ->
+                            s.connect(InetSocketAddress(candidateIp, OFOQ_LAN_PORT), 260)
+                            true
+                        }
+                    }.getOrDefault(false)
+                    if (open) {
+                        val snap = fetchStatus(candidateIp, OFOQ_LAN_PORT)
+                        if (snap != null) {
+                            addDiscoveredTv(
+                                DiscoveredTv(name = snap.tvName, hostIp = candidateIp, port = OFOQ_LAN_PORT),
+                                selfLocalIp
+                            )
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    private fun startNsdDiscovery(selfLocalIp: String?) {
+        if (isNsdDiscovering) return
         runCatching {
             val mgr = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
             nsdManager = mgr
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {
-                    isDiscovering = true
+                    isNsdDiscovering = true
                 }
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (serviceInfo.serviceType.contains("_ofoqtv")) {
-                        resolveService(mgr, serviceInfo)
+                        resolveService(mgr, serviceInfo, selfLocalIp)
                     }
                 }
 
-                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                    _discoveredTvs.value = _discoveredTvs.value.filterNot {
-                        it.name == serviceInfo.serviceName
-                    }
-                }
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
 
                 override fun onDiscoveryStopped(serviceType: String) {
-                    isDiscovering = false
+                    isNsdDiscovering = false
                 }
 
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    isDiscovering = false
+                    isNsdDiscovering = false
                 }
 
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    isDiscovering = false
+                    isNsdDiscovering = false
                 }
             }
             discoveryListener = listener
@@ -102,35 +245,40 @@ class PhoneLanClient(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun resolveService(mgr: NsdManager, serviceInfo: NsdServiceInfo) {
+    private fun resolveService(mgr: NsdManager, serviceInfo: NsdServiceInfo, selfLocalIp: String?) {
         runCatching {
             mgr.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
                 override fun onServiceResolved(info: NsdServiceInfo) {
                     val host = info.host?.hostAddress ?: return
-                    val discovered = DiscoveredTv(
-                        name = info.serviceName,
-                        hostIp = host,
-                        port = info.port
+                    addDiscoveredTv(
+                        DiscoveredTv(
+                            name = info.serviceName,
+                            hostIp = host,
+                            port = info.port
+                        ),
+                        selfLocalIp
                     )
-                    val current = _discoveredTvs.value.filterNot { it.hostIp == host }
-                    _discoveredTvs.value = current + discovered
                 }
             })
         }
     }
 
     fun stopDiscovery() {
+        activeScanJob?.cancel()
+        activeScanJob = null
+        _isScanning.value = false
         runCatching {
             val listener = discoveryListener ?: return
             nsdManager?.stopServiceDiscovery(listener)
         }
         discoveryListener = null
-        isDiscovering = false
+        isNsdDiscovering = false
     }
 
     suspend fun fetchStatus(hostIp: String, port: Int = OFOQ_LAN_PORT): RemoteTvSnapshot? =
         withContext(Dispatchers.IO) {
+            if (hostIp.isBlank()) return@withContext null
             runCatching {
                 val req = Request.Builder()
                     .url("http://$hostIp:$port/status")
@@ -169,6 +317,14 @@ class PhoneLanClient(private val context: Context) {
                         volumePercent = json.optInt("volume", 50),
                         isMuted = json.optBoolean("isMuted", false),
                         mediaCount = json.optInt("mediaCount", 0),
+                        vpnConnected = json.optBoolean("vpnConnected", false),
+                        mouseActive = json.optBoolean("mouseActive", false),
+                        screensaverTimeoutMinutes = json.optInt("screensaverTimeoutMinutes", 3),
+                        screensaverSlideSeconds = json.optInt("screensaverSlideSeconds", 18),
+                        screensaverCategoriesCsv = json.optString("screensaverCategoriesCsv", "NATURE,SACRED,LANDMARKS,SHAPES"),
+                        screensaverIncludePhonePhotos = json.optBoolean("screensaverIncludePhonePhotos", true),
+                        screensaverKenBurns = json.optBoolean("screensaverKenBurns", true),
+                        screensaverBurnInProtection = json.optBoolean("screensaverBurnInProtection", true),
                         widgets = widgets,
                         apps = apps
                     )
@@ -182,6 +338,7 @@ class PhoneLanClient(private val context: Context) {
         payload: JSONObject = JSONObject(),
         port: Int = OFOQ_LAN_PORT
     ): Result<String> = withContext(Dispatchers.IO) {
+        if (hostIp.isBlank()) return@withContext Result.failure(IllegalStateException("No TV IP connected"))
         runCatching {
             val bodyJson = JSONObject().apply {
                 put("action", action)
@@ -209,6 +366,7 @@ class PhoneLanClient(private val context: Context) {
         autoWallpaper: Boolean,
         port: Int = OFOQ_LAN_PORT
     ): Result<Pair<String, Long>> = withContext(Dispatchers.IO) {
+        if (hostIp.isBlank()) return@withContext Result.failure(IllegalStateException("No TV IP connected"))
         runCatching {
             val resolver = context.contentResolver
             var displayName = "shared_${System.currentTimeMillis()}"
@@ -224,7 +382,6 @@ class PhoneLanClient(private val context: Context) {
             }
             val mimeType = resolver.getType(uri) ?: "application/octet-stream"
 
-            // If cursor didn't give exact length, buffer into bytes for reliable Content-Length
             val finalBytes: ByteArray? = if (sizeBytes <= 0L) {
                 resolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: error("Cannot read selected file")

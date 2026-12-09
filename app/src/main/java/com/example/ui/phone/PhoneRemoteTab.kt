@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +49,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PairedTvEntity
 import com.example.network.DiscoveredTv
@@ -68,6 +72,7 @@ fun PhoneRemoteTab(
     connectedIp: String,
     remoteSnapshot: RemoteTvSnapshot?,
     discoveredTvs: List<DiscoveredTv>,
+    isScanningTvs: Boolean,
     pairedTvs: List<PairedTvEntity>,
     statusMessage: String?,
     gpsSyncStatus: String?,
@@ -81,7 +86,7 @@ fun PhoneRemoteTab(
     onToggleVpn: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    var manualIp by remember { mutableStateOf(connectedIp) }
+    var manualIp by remember(connectedIp) { mutableStateOf(connectedIp) }
     var quickNote by remember { mutableStateOf("") }
     var autoSyncedOnce by remember { mutableStateOf(false) }
 
@@ -93,9 +98,9 @@ fun PhoneRemoteTab(
         }
     }
 
-    // Automatically push phone GPS region & exact clock to TV when Phone Mode opens (if permitted)
-    LaunchedEffect(hasLocationPermission, connectedIp) {
-        if (hasLocationPermission && !autoSyncedOnce) {
+    // Automatically push phone GPS region & exact clock to TV once connected to a real TV
+    LaunchedEffect(hasLocationPermission, remoteSnapshot != null, connectedIp) {
+        if (hasLocationPermission && remoteSnapshot != null && connectedIp.isNotBlank() && !autoSyncedOnce) {
             autoSyncedOnce = true
             onSyncGpsTime()
         }
@@ -117,32 +122,27 @@ fun PhoneRemoteTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(strings.discoveredTvs, style = MaterialTheme.typography.titleLarge, color = Color.White)
-                            Text(strings.offlineReadyHint, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text(
+                                text = if (isScanningTvs) {
+                                    if (strings.isArabic) "جاري مسح الشبكة المحلية للعثور على التلفاز..." else "Scanning local Wi-Fi for Ofoq TV..."
+                                } else {
+                                    strings.offlineReadyHint
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isScanningTvs) AccentAmber else TextSecondary
+                            )
                         }
-                        IconButton(onClick = onScanTvs, modifier = Modifier.testTag("scan_local_tvs_btn")) {
-                            Icon(OfoqIcons.Refresh, contentDescription = strings.scanTvs, tint = MaterialTheme.colorScheme.primary)
+                        if (isScanningTvs) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        } else {
+                            IconButton(onClick = onScanTvs, modifier = Modifier.testTag("scan_local_tvs_btn")) {
+                                Icon(OfoqIcons.Refresh, contentDescription = strings.scanTvs, tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
 
-                    // Auto-discovered + Loopback + Saved TVs chips
+                    // Auto-discovered Real TVs first, then Saved TVs, then Local Preview
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            FilterChip(
-                                selected = connectedIp == "127.0.0.1",
-                                onClick = {
-                                    manualIp = "127.0.0.1"
-                                    onConnectTv("127.0.0.1", strings.localPreviewTv)
-                                },
-                                label = { Text(strings.localPreviewTv) },
-                                leadingIcon = {
-                                    Icon(
-                                        OfoqIcons.Tv,
-                                        contentDescription = null,
-                                        tint = if (connectedIp == "127.0.0.1") StatusOnline else TextSecondary
-                                    )
-                                }
-                            )
-                        }
                         items(discoveredTvs) { tv ->
                             FilterChip(
                                 selected = connectedIp == tv.hostIp,
@@ -150,7 +150,14 @@ fun PhoneRemoteTab(
                                     manualIp = tv.hostIp
                                     onConnectTv(tv.hostIp, tv.name)
                                 },
-                                label = { Text("${tv.name} (${tv.hostIp})") }
+                                label = { Text("${tv.name} (${tv.hostIp})") },
+                                leadingIcon = {
+                                    Icon(
+                                        OfoqIcons.Tv,
+                                        contentDescription = null,
+                                        tint = if (connectedIp == tv.hostIp) StatusOnline else MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             )
                         }
                         items(pairedTvs.filter { it.hostIp != "127.0.0.1" }) { tv ->
@@ -164,6 +171,16 @@ fun PhoneRemoteTab(
                                     label = { Text("${tv.tvName} (${tv.hostIp})") }
                                 )
                             }
+                        }
+                        item {
+                            FilterChip(
+                                selected = connectedIp == "127.0.0.1",
+                                onClick = {
+                                    manualIp = "127.0.0.1"
+                                    onConnectTv("127.0.0.1", strings.localPreviewTv)
+                                },
+                                label = { Text(strings.localPreviewTv) }
+                            )
                         }
                     }
 
@@ -389,55 +406,57 @@ fun PhoneRemoteTab(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Sleek D-Pad Ring
-                    Box(
-                        modifier = Modifier
-                            .size(210.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        IconButton(
-                            onClick = { onSendCommand("NAV_UP", JSONObject()) },
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(56.dp).testTag("remote_up")
-                        ) {
-                            Icon(OfoqIcons.ArrowUp, contentDescription = "Up", tint = Color.White, modifier = Modifier.size(34.dp))
-                        }
-                        IconButton(
-                            onClick = { onSendCommand("NAV_DOWN", JSONObject()) },
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).size(56.dp).testTag("remote_down")
-                        ) {
-                            Icon(OfoqIcons.ArrowDown, contentDescription = "Down", tint = Color.White, modifier = Modifier.size(34.dp))
-                        }
-                        IconButton(
-                            onClick = { onSendCommand("NAV_LEFT", JSONObject()) },
-                            modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(56.dp).testTag("remote_left")
-                        ) {
-                            Icon(OfoqIcons.ArrowLeft, contentDescription = "Left", tint = Color.White, modifier = Modifier.size(34.dp))
-                        }
-                        IconButton(
-                            onClick = { onSendCommand("NAV_RIGHT", JSONObject()) },
-                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(56.dp).testTag("remote_right")
-                        ) {
-                            Icon(OfoqIcons.ArrowRight, contentDescription = "Right", tint = Color.White, modifier = Modifier.size(34.dp))
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
+                    // Sleek D-Pad Ring — ALWAYS force LTR layout so Left arrow is physically Left & Right arrow is physically Right!
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Box(
                             modifier = Modifier
-                                .size(78.dp)
+                                .size(210.dp)
                                 .clip(CircleShape)
-                                .clickable { onSendCommand("NAV_OK", JSONObject()) }
-                                .testTag("remote_ok")
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "OK",
-                                    fontFamily = SpaceGroteskFontFamily,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = ObsidianBg
-                                )
+                            IconButton(
+                                onClick = { onSendCommand("NAV_UP", JSONObject()) },
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(56.dp).testTag("remote_up")
+                            ) {
+                                Icon(OfoqIcons.ArrowUp, contentDescription = "Up", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                            IconButton(
+                                onClick = { onSendCommand("NAV_DOWN", JSONObject()) },
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).size(56.dp).testTag("remote_down")
+                            ) {
+                                Icon(OfoqIcons.ArrowDown, contentDescription = "Down", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                            IconButton(
+                                onClick = { onSendCommand("NAV_LEFT", JSONObject()) },
+                                modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(56.dp).testTag("remote_left")
+                            ) {
+                                Icon(OfoqIcons.ArrowLeft, contentDescription = "Left", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                            IconButton(
+                                onClick = { onSendCommand("NAV_RIGHT", JSONObject()) },
+                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(56.dp).testTag("remote_right")
+                            ) {
+                                Icon(OfoqIcons.ArrowRight, contentDescription = "Right", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .size(78.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSendCommand("NAV_OK", JSONObject()) }
+                                    .testTag("remote_ok")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "OK",
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = ObsidianBg
+                                    )
+                                }
                             }
                         }
                     }

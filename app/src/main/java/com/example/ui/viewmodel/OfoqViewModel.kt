@@ -1,9 +1,11 @@
 package com.example.ui.viewmodel
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiTvDirective
@@ -17,9 +19,12 @@ import com.example.data.local.PairedTvEntity
 import com.example.data.local.SharedMediaEntity
 import com.example.data.local.TvDashboardConfig
 import com.example.data.local.WidgetConfigEntity
+import com.example.domain.ApkInstallResult
+import com.example.domain.AppUpdateState
 import com.example.domain.DeviceBridge
 import com.example.domain.DeviceTelemetry
 import com.example.domain.InstalledAppInfo
+import com.example.domain.OfoqAppUpdater
 import com.example.domain.OfoqScreensaverImageLoader
 import com.example.domain.PhoneLocationTimeSync
 import com.example.domain.PrayerSchedule
@@ -86,9 +91,10 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = OfoqRepository(db.ofoqDao())
     val deviceBridge = DeviceBridge(application)
     val phoneLocationSync = PhoneLocationTimeSync(application)
+    val appUpdater = OfoqAppUpdater(application)
     private val weatherFetcher = WeatherFetcher()
     private val phoneLanClient = PhoneLanClient(application)
-    private val geminiDirector = GeminiTvDirector()
+    private val geminiDirector = GeminiTvDirector(application)
 
     val config: StateFlow<TvDashboardConfig> = repository.configFlow.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5_000), TvDashboardConfig()
@@ -113,6 +119,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val discoveredTvs: StateFlow<List<DiscoveredTv>> = phoneLanClient.discoveredTvs
+    val isScanningTvs: StateFlow<Boolean> = phoneLanClient.isScanning
     val isMouseServiceRunning: StateFlow<Boolean> = MouseControlBus.isServiceRunning
     val isMouseActive: StateFlow<Boolean> = MouseControlBus.isMouseActive
     val isInAppMouseActive: StateFlow<Boolean> = MouseControlBus.isInAppMouseActive
@@ -120,9 +127,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     val vpnActiveDns: StateFlow<String> = VpnControlBus.activeDns
     val vpnQueriesProtected: StateFlow<Long> = VpnControlBus.queriesProtected
 
-    private val _appMode = MutableStateFlow(
-        if (deviceBridge.isRunningOnTvHardware()) AppMode.TV else AppMode.TV
-    )
+    private val _appMode = MutableStateFlow(determineInitialAppMode(application))
     val appMode: StateFlow<AppMode> = _appMode.asStateFlow()
 
     private val _tvScreen = MutableStateFlow(TvScreen.HOME)
@@ -154,7 +159,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     private val _remoteNavFocusIndex = MutableStateFlow(0)
     val remoteNavFocusIndex: StateFlow<Int> = _remoteNavFocusIndex.asStateFlow()
 
-    private val _connectedTvIp = MutableStateFlow("127.0.0.1")
+    private val _connectedTvIp = MutableStateFlow("")
     val connectedTvIp: StateFlow<String> = _connectedTvIp.asStateFlow()
 
     private val _remoteSnapshot = MutableStateFlow<RemoteTvSnapshot?>(null)
@@ -184,20 +189,38 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     private val _sleepTimerRemainingSec = MutableStateFlow(0)
     val sleepTimerRemainingSec: StateFlow<Int> = _sleepTimerRemainingSec.asStateFlow()
 
-    private var sleepTimerJob: Job? = null
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
     @Volatile
-    private var lastUserInteractionMs: Long = System.currentTimeMillis()
+    var isActivityInForeground: Boolean = true
+
+    @Volatile
+    var isModalOverlayOpen: Boolean = false
+
+    private var sleepTimerJob: Job? = null
 
     private val tvLanServer = TvLanServer(
         context = application,
         scope = viewModelScope,
+        tvNameProvider = { config.value.tvName },
         statusProvider = { buildServerStatusJson() },
         commandHandler = { action, payload -> handleIncomingRemoteCommand(action, payload) },
         fileHandler = { received -> handleIncomingSharedFile(received) }
     )
 
+    private fun determineInitialAppMode(app: Application): AppMode {
+        val saved = MouseControlBus.loadLastAppMode(app)
+        if (saved == AppMode.PHONE.name) return AppMode.PHONE
+        if (saved == AppMode.TV.name) return AppMode.TV
+        val dm = app.resources.displayMetrics
+        val looksLikeTv = deviceBridge.isRunningOnTvHardware() || dm.widthPixels >= dm.heightPixels
+        return if (looksLikeTv) AppMode.TV else AppMode.PHONE
+    }
+
     init {
+        MouseControlBus.notifyUserInteraction()
+
         viewModelScope.launch {
             repository.ensureSeeded()
             val cfg = repository.getConfig()
@@ -207,15 +230,34 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 speed = cfg.mouseSpeed,
                 context = getApplication()
             )
+            MouseControlBus.saveAutoLaunchOnBoot(getApplication(), cfg.autoLaunchOnBoot)
             refreshInstalledApps()
             refreshTelemetry()
             tvLanServer.start("OfoqTV")
-            phoneLanClient.startDiscovery()
             refreshWeatherIfOnline()
-            connectToTv("127.0.0.1")
+
+            if (_appMode.value == AppMode.PHONE) {
+                startPhoneDiscoveryAndAutoConnect()
+            }
+
+            // Optional silent auto-check for GitHub Releases updates on startup
+            if (cfg.autoCheckUpdates && cfg.githubUpdateRepo.isNotBlank()) {
+                delay(5_500L)
+                checkForAppUpdates(silentIfUpToDate = true)
+            }
         }
 
-        // Sync saved mouse key mappings into MouseControlBus & SharedPreferences whenever Room config changes
+        // Auto-connect to the first discovered real LAN TV when in Phone mode and not yet connected
+        viewModelScope.launch {
+            phoneLanClient.discoveredTvs.collect { list ->
+                if (_appMode.value == AppMode.PHONE && _remoteSnapshot.value == null && list.isNotEmpty()) {
+                    val best = list.first()
+                    connectToTv(best.hostIp, best.name)
+                }
+            }
+        }
+
+        // Sync saved mouse key mappings & boot flag into SharedPreferences whenever Room config changes
         viewModelScope.launch {
             repository.configFlow.collect { cfg ->
                 MouseControlBus.updateSettings(
@@ -224,6 +266,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                     speed = cfg.mouseSpeed,
                     context = getApplication()
                 )
+                MouseControlBus.saveAutoLaunchOnBoot(getApplication(), cfg.autoLaunchOnBoot)
             }
         }
 
@@ -246,13 +289,24 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Auto-Idle Cinematic Screensaver Watchdog
+        // Strictly pauses while in Settings, PIN/capture dialogs, active update downloads, or background!
         viewModelScope.launch {
             while (isActive) {
                 delay(5_000L)
                 val cfg = config.value
                 val timeoutMin = cfg.screensaverTimeoutMinutes
-                if (timeoutMin > 0 && _appMode.value == AppMode.TV && !cfg.isAmbientMode) {
-                    val idleMs = System.currentTimeMillis() - lastUserInteractionMs
+                val canAutoStart = timeoutMin > 0 &&
+                    isActivityInForeground &&
+                    _appMode.value == AppMode.TV &&
+                    !cfg.isAmbientMode &&
+                    _tvScreen.value != TvScreen.SETTINGS &&
+                    !MouseControlBus.isCapturingKey.value &&
+                    !isModalOverlayOpen &&
+                    _incomingMediaPreview.value == null &&
+                    _updateState.value !is AppUpdateState.Downloading
+
+                if (canAutoStart) {
+                    val idleMs = System.currentTimeMillis() - MouseControlBus.lastInteractionMs
                     if (idleMs >= timeoutMin * 60_000L) {
                         setAmbientMode(true)
                     }
@@ -262,7 +316,134 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun registerUserInteraction() {
-        lastUserInteractionMs = System.currentTimeMillis()
+        MouseControlBus.notifyUserInteraction()
+    }
+
+    fun isFirebaseAiAvailable(): Boolean = geminiDirector.isFirebaseAvailable()
+
+    // --- GitHub Releases In-App Auto-Updater ---
+    fun setGithubUpdateRepo(rawRepo: String) {
+        registerUserInteraction()
+        val normalized = appUpdater.normalizeRepoSlug(rawRepo)
+        val toSave = if (normalized.isNotBlank()) normalized else rawRepo.trim()
+        viewModelScope.launch {
+            repository.updateConfig { it.copy(githubUpdateRepo = toSave) }
+            val isAr = config.value.languageCode == "ar"
+            showBanner(
+                if (isAr) "✓ تم حفظ مستودع التحديثات: $toSave"
+                else "✓ Saved update repo: $toSave"
+            )
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            repository.updateConfig { it.copy(autoCheckUpdates = enabled) }
+        }
+    }
+
+    fun setAutoLaunchOnBoot(enabled: Boolean) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            repository.updateConfig { it.copy(autoLaunchOnBoot = enabled) }
+            MouseControlBus.saveAutoLaunchOnBoot(getApplication(), enabled)
+        }
+    }
+
+    fun setUserGeminiApiKey(apiKey: String) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            repository.updateConfig { it.copy(userGeminiApiKey = apiKey.trim()) }
+        }
+    }
+
+    fun checkForAppUpdates(silentIfUpToDate: Boolean = false) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            val cfg = repository.getConfig()
+            val isAr = cfg.languageCode == "ar"
+            if (!silentIfUpToDate) {
+                _updateState.value = AppUpdateState.Checking
+            }
+            val result = appUpdater.checkLatestRelease(cfg.githubUpdateRepo, isArabic = isAr)
+            when (result) {
+                is AppUpdateState.UpdateAvailable -> {
+                    _updateState.value = result
+                    showBanner(
+                        if (isAr) "🔄 يتوفر تحديث جديد (${result.latestTag})! افتح الإعدادات للتثبيت."
+                        else "🔄 New update (${result.latestTag}) available in Settings!"
+                    )
+                }
+                is AppUpdateState.UpToDate -> {
+                    if (!silentIfUpToDate) {
+                        _updateState.value = result
+                    }
+                }
+                is AppUpdateState.Error -> {
+                    if (!silentIfUpToDate) {
+                        _updateState.value = result
+                    }
+                }
+                else -> _updateState.value = result
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        registerUserInteraction()
+        val current = _updateState.value
+        if (current is AppUpdateState.ReadyToInstall) {
+            installReadyUpdate()
+            return
+        }
+        val available = current as? AppUpdateState.UpdateAvailable ?: return
+        val isAr = config.value.languageCode == "ar"
+        viewModelScope.launch {
+            _updateState.value = AppUpdateState.Downloading(
+                latestTag = available.latestTag,
+                progressPercent = 0,
+                downloadedMb = 0f,
+                totalMb = available.apkSizeBytes / (1024f * 1024f)
+            )
+            val result = appUpdater.downloadApk(
+                apkUrl = available.apkUrl,
+                latestTag = available.latestTag,
+                isArabic = isAr
+            ) { progress ->
+                registerUserInteraction()
+                _updateState.value = progress
+            }
+            _updateState.value = result
+            if (result is AppUpdateState.ReadyToInstall) {
+                installReadyUpdate()
+            }
+        }
+    }
+
+    fun installReadyUpdate() {
+        registerUserInteraction()
+        val ready = _updateState.value as? AppUpdateState.ReadyToInstall ?: return
+        val isAr = config.value.languageCode == "ar"
+        when (appUpdater.installDownloadedApk(ready.apkFilePath)) {
+            ApkInstallResult.LAUNCHED_INSTALLER -> {
+                showBanner(
+                    if (isAr) "✓ جاري فتح مثبّت التحديث (${ready.latestTag})..."
+                    else "✓ Launching update installer (${ready.latestTag})..."
+                )
+            }
+            ApkInstallResult.NEEDS_PERMISSION -> {
+                showBanner(
+                    if (isAr) "فعّل خيار (السماح بتثبيت التطبيقات من هذا المصدر) ثم اضغط تثبيت مرة أخرى."
+                    else "Allow installing unknown apps for Ofoq TV, then press Install again."
+                )
+            }
+            ApkInstallResult.FAILED -> {
+                _updateState.value = AppUpdateState.Error(
+                    if (isAr) "تعذر فتح مثبّت التحديث." else "Could not open APK installer."
+                )
+            }
+        }
     }
 
     fun updateScreensaverConfig(
@@ -308,24 +489,28 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setFocusStyle(styleKey: String) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(focusStyle = styleKey) }
         }
     }
 
     fun setRemoteFocusSounds(enabled: Boolean) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(remoteFocusSounds = enabled) }
         }
     }
 
     fun setShowRemoteGuideBar(enabled: Boolean) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(showRemoteGuideBar = enabled) }
         }
     }
 
     fun boostRamNow() {
+        registerUserInteraction()
         viewModelScope.launch(Dispatchers.IO) {
             OfoqScreensaverImageLoader.clearMemoryCache()
             val pkgs = _installedApps.value.map { it.packageName }
@@ -345,6 +530,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
+        registerUserInteraction()
         sleepTimerJob?.cancel()
         val isAr = config.value.languageCode == "ar"
         if (minutes <= 0) {
@@ -383,6 +569,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         lockSettings: Boolean? = null,
         lockOriginalOs: Boolean? = null
     ) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { cur ->
                 cur.copy(
@@ -422,19 +609,40 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun startPhoneDiscoveryAndAutoConnect() {
+        val selfIp = deviceBridge.getLocalLanIp()
+        phoneLanClient.startDiscovery(viewModelScope, selfLocalIp = selfIp)
+        // If we already have a saved real LAN TV IP, try reconnecting to it right away!
+        viewModelScope.launch {
+            delay(350L)
+            val currentIp = _connectedTvIp.value
+            if (currentIp.isNotBlank() && currentIp != "127.0.0.1") {
+                refreshConnectedTvStatus()
+            } else {
+                val savedRealTv = pairedTvs.value.firstOrNull { it.hostIp != "127.0.0.1" && it.hostIp.isNotBlank() }
+                if (savedRealTv != null && _remoteSnapshot.value == null) {
+                    connectToTv(savedRealTv.hostIp, savedRealTv.tvName)
+                }
+            }
+        }
+    }
+
     fun setAppMode(mode: AppMode) {
+        registerUserInteraction()
         _appMode.value = mode
+        MouseControlBus.saveLastAppMode(getApplication(), mode.name)
         if (mode == AppMode.PHONE) {
-            phoneLanClient.startDiscovery()
-            refreshConnectedTvStatus()
-            // Automatically sync region & time from Phone GPS when permission is already granted
-            if (phoneLocationSync.hasLocationPermission()) {
-                syncPhoneGpsAndTimeToTv()
+            startPhoneDiscoveryAndAutoConnect()
+        } else {
+            phoneLanClient.stopDiscovery()
+            if (!tvLanServer.isRunning) {
+                tvLanServer.start("OfoqTV")
             }
         }
     }
 
     fun setTvScreen(screen: TvScreen) {
+        registerUserInteraction()
         _tvScreen.value = screen
     }
 
@@ -443,6 +651,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissIncomingMediaPreview() {
+        registerUserInteraction()
         _incomingMediaPreview.value = null
     }
 
@@ -491,6 +700,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Virtual Mouse & Custom Remote Keys ---
     fun setMouseToggleKeyCode(keyCode: Int) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(mouseToggleKeyCode = keyCode) }
             showBanner(
@@ -504,6 +714,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setNetworkShortcutKeyCode(keyCode: Int) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(networkShortcutKeyCode = keyCode) }
             showBanner(
@@ -517,17 +728,14 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMouseSpeed(speed: Int) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(mouseSpeed = speed.coerceIn(1, 5)) }
         }
     }
 
-    /**
-     * NEVER dumps the user into Android Settings when they press the Mouse button!
-     * - If the global Accessibility Service is enabled -> toggles the system-wide mouse over all apps.
-     * - Otherwise -> immediately activates the Instant In-App Mouse overlay inside Ofoq TV & Web Hub.
-     */
     fun toggleVirtualMouse() {
+        registerUserInteraction()
         val isAr = config.value.languageCode == "ar"
         if (MouseControlBus.isServiceRunning.value) {
             MouseControlBus.dispatch(MouseActionEvent.Toggle)
@@ -547,6 +755,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- One-Tap VPN DNS Shield ---
     fun setVpnDnsProfile(profileKey: String, customDns: String? = null) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig {
                 it.copy(
@@ -571,6 +780,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startOfoqVpnService() {
+        registerUserInteraction()
         val ctx = getApplication<Application>()
         val dns = getResolvedDnsServer()
         val intent = Intent(ctx, OfoqVpnService::class.java).apply {
@@ -584,6 +794,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopOfoqVpnService() {
+        registerUserInteraction()
         val ctx = getApplication<Application>()
         val intent = Intent(ctx, OfoqVpnService::class.java).apply {
             action = OfoqVpnService.ACTION_STOP
@@ -598,6 +809,11 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     fun syncPhoneGpsAndTimeToTv() {
         viewModelScope.launch {
             val isAr = config.value.languageCode == "ar"
+            val host = _connectedTvIp.value
+            if (host.isBlank()) {
+                _gpsSyncStatus.value = if (isAr) "اتصل بالتلفاز أولاً لمزامنة الوقت والموقع" else "Connect to a TV first to sync GPS & clock"
+                return@launch
+            }
             _gpsSyncStatus.value = if (isAr) "جاري قراءة الموقع والوقت من الهاتف..." else "Reading phone GPS & time..."
             val gps = phoneLocationSync.readPhoneLocationAndTime()
             val payload = JSONObject().apply {
@@ -607,10 +823,10 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 put("timezoneHours", gps.timezoneHours)
                 put("phoneEpochMs", gps.phoneEpochMs)
             }
-            val host = _connectedTvIp.value
             val result = phoneLanClient.sendCommand(host, "SYNC_LOCATION_TIME", payload)
             if (result.isFailure) {
-                applyLocationTimeSyncLocally(payload)
+                _gpsSyncStatus.value = if (isAr) "⚠ تعذر إرسال الموقع للتلفاز ($host)" else "⚠ Failed to reach TV ($host)"
+                return@launch
             } else {
                 _remoteSnapshot.value = phoneLanClient.fetchStatus(host)
             }
@@ -651,22 +867,27 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Local TV Dashboard Mutations ---
     fun setLanguage(code: String) {
+        registerUserInteraction()
         viewModelScope.launch { repository.updateConfig { it.copy(languageCode = code) } }
     }
 
     fun setWallpaper(wallpaperKey: String) {
+        registerUserInteraction()
         viewModelScope.launch { repository.updateConfig { it.copy(wallpaperKey = wallpaperKey) } }
     }
 
     fun setAccent(accentKey: String) {
+        registerUserInteraction()
         viewModelScope.launch { repository.updateConfig { it.copy(accentKey = accentKey) } }
     }
 
     fun setAmbientMode(enabled: Boolean) {
+        if (!enabled) registerUserInteraction()
         viewModelScope.launch { repository.updateConfig { it.copy(isAmbientMode = enabled) } }
     }
 
     fun setPrayerCity(cityKey: String) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig {
                 it.copy(cityKey = cityKey, useCustomGpsLocation = false)
@@ -677,6 +898,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setCalculationMethod(methodKey: String) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(calculationMethod = methodKey) }
             recalculatePrayerNow()
@@ -684,6 +906,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setHijriOffset(offsetDays: Int) {
+        registerUserInteraction()
         viewModelScope.launch {
             repository.updateConfig { it.copy(hijriOffsetDays = offsetDays.coerceIn(-2, 2)) }
             recalculatePrayerNow()
@@ -691,14 +914,17 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleWidget(widgetId: String, enabled: Boolean) {
+        registerUserInteraction()
         viewModelScope.launch { repository.setWidgetEnabled(widgetId, enabled) }
     }
 
     fun deleteNote(id: Long) {
+        registerUserInteraction()
         viewModelScope.launch { repository.deleteNote(id) }
     }
 
     fun toggleFavoriteApp(packageName: String) {
+        registerUserInteraction()
         viewModelScope.launch {
             val cur = appPrefs.value.firstOrNull { it.packageName == packageName }
             repository.toggleFavoriteApp(
@@ -710,6 +936,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleLockedApp(packageName: String) {
+        registerUserInteraction()
         viewModelScope.launch {
             val cur = appPrefs.value.firstOrNull { it.packageName == packageName }
             val nextLocked = !(cur?.isLocked == true)
@@ -730,39 +957,53 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun launchApp(packageName: String) {
+        registerUserInteraction()
         if (!deviceBridge.launchApp(packageName)) {
             showBanner(if (config.value.languageCode == "ar") "تعذر فتح التطبيق" else "Unable to launch app")
         }
     }
 
     fun setVolumePercent(percent: Int) {
+        registerUserInteraction()
         deviceBridge.setVolumePercent(percent)
         refreshTelemetry()
     }
 
     fun toggleMute() {
+        registerUserInteraction()
         deviceBridge.toggleMute()
         refreshTelemetry()
     }
 
     fun applySchedulePreset(schedule: DailyScheduleEntity) {
+        registerUserInteraction()
         viewModelScope.launch {
             val widgetList = schedule.widgetsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
-            repository.updateConfig {
-                it.copy(
-                    activeSceneName = schedule.sceneTitle,
-                    accentKey = schedule.accentKey,
-                    wallpaperKey = schedule.wallpaperKey
-                )
+            val payload = JSONObject().apply {
+                put("sceneName", schedule.sceneTitle)
+                put("accentKey", schedule.accentKey)
+                put("wallpaperKey", schedule.wallpaperKey)
+                if (widgetList.isNotEmpty()) {
+                    put("enabledWidgets", JSONArray(widgetList))
+                    put("orderedWidgets", JSONArray(widgetList))
+                }
             }
-            if (widgetList.isNotEmpty()) {
-                repository.setWidgetsState(enabledIds = widgetList.toSet(), orderedIds = widgetList)
+            val host = _connectedTvIp.value
+            if (_appMode.value == AppMode.PHONE && host.isNotBlank() && host != "127.0.0.1") {
+                val res = phoneLanClient.sendCommand(host, "APPLY_AI_DIRECTIVE", payload)
+                if (res.isSuccess) {
+                    _remoteStatusMessage.value = "✓ ${schedule.sceneTitle}"
+                    _remoteSnapshot.value = phoneLanClient.fetchStatus(host)
+                    return@launch
+                }
             }
+            applyDirectiveLocally(payload)
             showBanner("✓ ${schedule.sceneTitle}")
         }
     }
 
     fun deleteSharedMedia(media: SharedMediaEntity) {
+        registerUserInteraction()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { File(media.localPath).delete() }
             repository.deleteSharedMedia(media.id)
@@ -805,6 +1046,12 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             put("mediaCount", mediaList.size)
             put("vpnConnected", VpnControlBus.isConnected.value)
             put("mouseActive", MouseControlBus.isMouseActive.value)
+            put("screensaverTimeoutMinutes", cfg.screensaverTimeoutMinutes)
+            put("screensaverSlideSeconds", cfg.screensaverSlideSeconds)
+            put("screensaverCategoriesCsv", cfg.screensaverCategoriesCsv)
+            put("screensaverIncludePhonePhotos", cfg.screensaverIncludePhonePhotos)
+            put("screensaverKenBurns", cfg.screensaverKenBurns)
+            put("screensaverBurnInProtection", cfg.screensaverBurnInProtection)
             put("widgets", JSONArray().apply {
                 wList.forEach { w ->
                     put(JSONObject().apply {
@@ -828,54 +1075,66 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         action: String,
         payload: JSONObject
     ): Pair<Boolean, String> {
+        registerUserInteraction()
         val isAr = config.value.languageCode == "ar"
         return when (action.uppercase()) {
             "NAV_UP" -> {
-                _remoteNavFocusIndex.value = (_remoteNavFocusIndex.value - 1).coerceAtLeast(0)
-                true to "NAV_UP"
+                if (config.value.isAmbientMode) {
+                    repository.updateConfig { it.copy(isAmbientMode = false) }
+                } else {
+                    MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_DPAD_UP)
+                }
+                true to "UP"
             }
             "NAV_DOWN" -> {
-                _remoteNavFocusIndex.value = (_remoteNavFocusIndex.value + 1).coerceAtMost(5)
-                true to "NAV_DOWN"
+                if (config.value.isAmbientMode) {
+                    repository.updateConfig { it.copy(isAmbientMode = false) }
+                } else {
+                    MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_DPAD_DOWN)
+                }
+                true to "DOWN"
             }
             "NAV_LEFT" -> {
-                _tvScreen.value = when (_tvScreen.value) {
-                    TvScreen.HOME -> TvScreen.APPS
-                    TvScreen.APPS -> TvScreen.WEB_HUB
-                    TvScreen.WEB_HUB -> TvScreen.MEDIA
-                    TvScreen.MEDIA -> TvScreen.SETTINGS
-                    TvScreen.SETTINGS -> TvScreen.HOME
+                if (config.value.isAmbientMode) {
+                    repository.updateConfig { it.copy(isAmbientMode = false) }
+                } else {
+                    MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_DPAD_LEFT)
                 }
-                true to "NAV_LEFT"
+                true to "LEFT"
             }
             "NAV_RIGHT" -> {
-                _tvScreen.value = when (_tvScreen.value) {
-                    TvScreen.HOME -> TvScreen.SETTINGS
-                    TvScreen.SETTINGS -> TvScreen.MEDIA
-                    TvScreen.MEDIA -> TvScreen.WEB_HUB
-                    TvScreen.WEB_HUB -> TvScreen.APPS
-                    TvScreen.APPS -> TvScreen.HOME
+                if (config.value.isAmbientMode) {
+                    repository.updateConfig { it.copy(isAmbientMode = false) }
+                } else {
+                    MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
                 }
-                true to "NAV_RIGHT"
+                true to "RIGHT"
             }
             "NAV_OK" -> {
-                if (MouseControlBus.isMouseActive.value) {
+                if (config.value.isAmbientMode) {
+                    repository.updateConfig { it.copy(isAmbientMode = false) }
+                } else if (MouseControlBus.isMouseActive.value) {
                     MouseControlBus.dispatch(MouseActionEvent.Click)
                 } else {
-                    showBanner(if (isAr) "ريموت الهاتف: تأكيد (OK)" else "Phone Remote: OK")
+                    MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_DPAD_CENTER)
                 }
-                true to "NAV_OK"
+                true to "OK"
             }
             "NAV_HOME" -> {
                 repository.updateConfig { it.copy(isAmbientMode = false) }
                 _tvScreen.value = TvScreen.HOME
+                if (!isActivityInForeground && MouseControlBus.isServiceRunning.value) {
+                    MouseControlBus.dispatch(MouseActionEvent.GlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                }
                 true to "HOME"
             }
             "NAV_BACK" -> {
-                if (config.value.isAmbientMode) {
-                    repository.updateConfig { it.copy(isAmbientMode = false) }
-                } else {
-                    _tvScreen.value = TvScreen.HOME
+                when {
+                    config.value.isAmbientMode -> repository.updateConfig { it.copy(isAmbientMode = false) }
+                    !isActivityInForeground && MouseControlBus.isServiceRunning.value -> {
+                        MouseControlBus.dispatch(MouseActionEvent.GlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+                    }
+                    else -> MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_BACK)
                 }
                 true to "BACK"
             }
@@ -1051,6 +1310,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun handleIncomingSharedFile(received: ReceivedFilePayload) {
+        registerUserInteraction()
         val id = repository.addSharedMedia(
             fileName = received.fileName,
             localPath = received.localPath,
@@ -1079,38 +1339,62 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Phone Mode LAN Actions ---
     fun rescanLocalTvs() {
+        val selfIp = deviceBridge.getLocalLanIp()
         phoneLanClient.stopDiscovery()
-        phoneLanClient.startDiscovery()
-        refreshConnectedTvStatus()
+        phoneLanClient.startDiscovery(viewModelScope, selfLocalIp = selfIp)
+        if (_connectedTvIp.value.isNotBlank()) {
+            refreshConnectedTvStatus()
+        }
     }
 
     fun connectToTv(hostIp: String, tvName: String? = null) {
-        val cleanIp = hostIp.trim().ifBlank { "127.0.0.1" }
+        val cleanIp = hostIp.trim().substringBefore(":")
+        val isAr = config.value.languageCode == "ar"
+        if (cleanIp.isBlank()) {
+            _remoteStatusMessage.value = if (isAr) "⚠ أدخل عنوان IP التلفاز الظاهر في إعدادات أفق TV" else "⚠ Enter the TV IP shown in Ofoq TV Settings"
+            return
+        }
         _connectedTvIp.value = cleanIp
         viewModelScope.launch {
+            _remoteStatusMessage.value = if (isAr) "جاري الاتصال بـ $cleanIp..." else "Connecting to $cleanIp..."
             val snap = phoneLanClient.fetchStatus(cleanIp)
             _remoteSnapshot.value = snap
             if (snap != null) {
-                repository.savePairedTv(cleanIp, tvName ?: snap.tvName, OFOQ_LAN_PORT)
-                _remoteStatusMessage.value =
-                    if (config.value.languageCode == "ar") "متصل بـ ${snap.tvName} ($cleanIp)"
-                    else "Connected to ${snap.tvName} ($cleanIp)"
+                if (cleanIp != "127.0.0.1") {
+                    repository.savePairedTv(cleanIp, tvName ?: snap.tvName, OFOQ_LAN_PORT)
+                }
+                _remoteStatusMessage.value = if (cleanIp == "127.0.0.1") {
+                    if (isAr) "وضع المعاينة المحلية (نفس الجهاز)" else "Local Preview Mode (same device)"
+                } else {
+                    if (isAr) "✓ متصل بالتلفاز: ${snap.tvName} ($cleanIp)" else "✓ Connected to TV: ${snap.tvName} ($cleanIp)"
+                }
             } else {
                 _remoteStatusMessage.value =
-                    if (config.value.languageCode == "ar") "تعذر الاتصال بـ $cleanIp — تأكد من نفس الشبكة"
-                    else "Cannot reach $cleanIp — verify same Wi-Fi/Hotspot"
+                    if (isAr) "⚠ تعذر الاتصال بـ $cleanIp — تأكد أن التلفاز والهاتف على نفس الواي فاي وأن أفق TV مفتوح على التلفاز"
+                    else "⚠ Cannot reach $cleanIp — ensure both devices are on the same Wi-Fi and Ofoq TV is open"
             }
         }
     }
 
     fun refreshConnectedTvStatus() {
+        val host = _connectedTvIp.value
+        if (host.isBlank()) return
         viewModelScope.launch {
-            _remoteSnapshot.value = phoneLanClient.fetchStatus(_connectedTvIp.value)
+            _remoteSnapshot.value = phoneLanClient.fetchStatus(host)
         }
     }
 
     fun sendRemoteCommand(action: String, payload: JSONObject = JSONObject()) {
         val host = _connectedTvIp.value
+        val isAr = config.value.languageCode == "ar"
+        if (host.isBlank()) {
+            _remoteStatusMessage.value = if (isAr) {
+                "⚠ لم يتم الاتصال بتلفاز بعد! اضغط بحث (تحديث) أو أدخل IP التلفاز بالأعلى."
+            } else {
+                "⚠ Not connected to a TV yet! Tap Scan or enter your TV IP above."
+            }
+            return
+        }
         viewModelScope.launch {
             val res = phoneLanClient.sendCommand(host, action, payload)
             res.onSuccess { msg ->
@@ -1126,12 +1410,17 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
 
     fun shareFileToTv(uri: Uri, autoDisplay: Boolean, autoWallpaper: Boolean) {
         val host = _connectedTvIp.value
+        val isAr = config.value.languageCode == "ar"
+        if (host.isBlank()) {
+            _remoteStatusMessage.value = if (isAr) "⚠ اتصل بالتلفاز أولاً من تبويب الريموت" else "⚠ Connect to TV first in Remote tab"
+            return
+        }
         viewModelScope.launch {
             _isUploadingFile.value = true
             val res = phoneLanClient.uploadFileToTv(host, uri, autoDisplay, autoWallpaper)
             _isUploadingFile.value = false
             res.onSuccess { (name, size) ->
-                val msg = if (config.value.languageCode == "ar") "تم إرسال $name إلى التلفاز" else "Sent $name to TV"
+                val msg = if (isAr) "تم إرسال $name إلى التلفاز" else "Sent $name to TV"
                 _remoteStatusMessage.value = "✓ $msg"
                 _transferLogs.value = listOf(TransferLogItem(name, size, true, msg)) + _transferLogs.value
                 _remoteSnapshot.value = phoneLanClient.fetchStatus(host)
@@ -1143,7 +1432,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Gemini AI Director ---
+    // --- Hybrid AI Director (Personal Gemini Key + Firebase AI + Zero-Internet Offline Engine) ---
     fun sendAiPrompt(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
@@ -1154,21 +1443,35 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val cfg = config.value
-                val wState = widgets.value.joinToString(", ") { "${it.widgetId}=${if (it.enabled) "ON" else "OFF"}" }
-                val appsSummary = _installedApps.value.take(20).joinToString(", ") { it.label }
+                val snap = _remoteSnapshot.value
+                val wState = if (snap != null && snap.widgets.isNotEmpty()) {
+                    snap.widgets.joinToString(", ") { "${it.first}=${if (it.second) "ON" else "OFF"}" }
+                } else {
+                    widgets.value.joinToString(", ") { "${it.widgetId}=${if (it.enabled) "ON" else "OFF"}" }
+                }
+                val appsSummary = if (snap != null && snap.apps.isNotEmpty()) {
+                    snap.apps.take(20).joinToString(", ") { it.second }
+                } else {
+                    _installedApps.value.take(20).joinToString(", ") { it.label }
+                }
                 val contextSummary = """
-                    Language: ${cfg.languageCode}
-                    Active Scene: ${cfg.activeSceneName}
-                    Wallpaper: ${cfg.wallpaperKey}
-                    Accent: ${cfg.accentKey}
-                    Prayer City: ${if (cfg.useCustomGpsLocation) cfg.customCityName else cfg.cityKey}
-                    Ambient Mode: ${cfg.isAmbientMode}
-                    Volume: ${_telemetry.value.volumePercent}%
+                    Language: ${snap?.languageCode ?: cfg.languageCode}
+                    Active Scene: ${snap?.sceneName ?: cfg.activeSceneName}
+                    Wallpaper: ${snap?.wallpaperKey ?: cfg.wallpaperKey}
+                    Accent: ${snap?.accentKey ?: cfg.accentKey}
+                    Prayer City: ${snap?.cityKey ?: if (cfg.useCustomGpsLocation) cfg.customCityName else cfg.cityKey}
+                    Ambient Mode: ${snap?.isAmbientMode ?: cfg.isAmbientMode}
+                    Volume: ${snap?.volumePercent ?: _telemetry.value.volumePercent}%
                     Widgets: $wState
                     Sample Installed Apps: $appsSummary
                 """.trimIndent()
 
-                val directive = geminiDirector.processPrompt(clean, contextSummary)
+                val directive = geminiDirector.processPrompt(
+                    userPrompt = clean,
+                    tvContextSummary = contextSummary,
+                    userApiKey = cfg.userGeminiApiKey,
+                    defaultArabic = cfg.languageCode == "ar"
+                )
                 executeAiDirective(directive)
 
                 _aiMessages.value = _aiMessages.value + AiChatMessage(
@@ -1178,9 +1481,9 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _aiState.value = AiUiState.Idle
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Gemini request timed out", e)
+                Log.e(TAG, "AI request timed out", e)
                 val msg = if (config.value.languageCode == "ar") {
-                    "انتهت مهلة الاتصال بالذكاء الاصطناعي. حاول مرة أخرى أو تحقق من الإنترنت على الهاتف."
+                    "انتهت مهلة الاتصال بالذكاء الاصطناعي. حاول مرة أخرى أو تحقق من الإنترنت."
                 } else {
                     "AI request timed out. Please retry or check phone internet."
                 }
@@ -1189,7 +1492,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Gemini AI Director failed", e)
+                Log.e(TAG, "AI Director failed", e)
                 val msg = e.localizedMessage ?: "AI request failed"
                 _aiState.value = AiUiState.Error(msg)
                 _aiMessages.value = _aiMessages.value + AiChatMessage(isUser = false, text = msg, isError = true)
@@ -1211,19 +1514,26 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             d.volumePercent?.let { put("volumePercent", it) }
             d.mute?.let { put("mute", it) }
             d.launchAppQuery?.let { put("launchAppQuery", it) }
+            d.boostRam?.let { put("boostRam", it) }
+            d.sleepTimerMinutes?.let { put("sleepTimerMinutes", it) }
+            d.toggleMouse?.let { put("toggleMouse", it) }
+            d.screensaverCategoriesCsv?.let { put("screensaverCategoriesCsv", it) }
             d.noteTitle?.let { put("noteTitle", it) }
             d.noteBody?.let { put("noteBody", it) }
             d.enabledWidgets?.let { put("enabledWidgets", JSONArray(it)) }
             d.orderedWidgets?.let { put("orderedWidgets", JSONArray(it)) }
         }
+        if (payload.length() == 0) return
 
         val host = _connectedTvIp.value
-        val result = phoneLanClient.sendCommand(host, "APPLY_AI_DIRECTIVE", payload)
-        if (result.isFailure) {
-            applyDirectiveLocally(payload)
-        } else {
-            _remoteSnapshot.value = phoneLanClient.fetchStatus(host)
+        if (host.isNotBlank()) {
+            val result = phoneLanClient.sendCommand(host, "APPLY_AI_DIRECTIVE", payload)
+            if (result.isSuccess) {
+                _remoteSnapshot.value = phoneLanClient.fetchStatus(host)
+                return
+            }
         }
+        applyDirectiveLocally(payload)
     }
 
     private suspend fun applyDirectiveLocally(payload: JSONObject) {
@@ -1236,7 +1546,8 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 languageCode = payload.optString("languageCode", "").ifBlank { cur.languageCode },
                 cityKey = newCity,
                 useCustomGpsLocation = if (payload.has("cityKey") && payload.optString("cityKey").isNotBlank()) false else cur.useCustomGpsLocation,
-                isAmbientMode = if (payload.has("ambientMode")) payload.optBoolean("ambientMode") else cur.isAmbientMode
+                isAmbientMode = if (payload.has("ambientMode")) payload.optBoolean("ambientMode") else cur.isAmbientMode,
+                screensaverCategoriesCsv = payload.optString("screensaverCategoriesCsv", "").ifBlank { cur.screensaverCategoriesCsv }
             )
         }
 
@@ -1262,9 +1573,21 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             deviceBridge.setVolumePercent(payload.optInt("volumePercent"))
             refreshTelemetry()
         }
-        if (payload.has("mute") && payload.optBoolean("mute")) {
-            if (!deviceBridge.isMuted()) deviceBridge.toggleMute()
+        if (payload.has("mute")) {
+            val wantMute = payload.optBoolean("mute")
+            if (wantMute != deviceBridge.isMuted()) {
+                deviceBridge.toggleMute()
+            }
             refreshTelemetry()
+        }
+        if (payload.optBoolean("boostRam", false)) {
+            boostRamNow()
+        }
+        if (payload.has("sleepTimerMinutes")) {
+            setSleepTimerMinutes(payload.optInt("sleepTimerMinutes", 0))
+        }
+        if (payload.optBoolean("toggleMouse", false)) {
+            toggleVirtualMouse()
         }
         val appQuery = payload.optString("launchAppQuery", "")
         if (appQuery.isNotBlank()) {

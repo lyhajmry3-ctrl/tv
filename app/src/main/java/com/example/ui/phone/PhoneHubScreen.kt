@@ -65,6 +65,7 @@ fun PhoneHubScreen(
     connectedIp: String,
     remoteSnapshot: RemoteTvSnapshot?,
     discoveredTvs: List<DiscoveredTv>,
+    isScanningTvs: Boolean,
     pairedTvs: List<PairedTvEntity>,
     remoteStatusMessage: String?,
     gpsSyncStatus: String?,
@@ -75,6 +76,8 @@ fun PhoneHubScreen(
     transferLogs: List<TransferLogItem>,
     aiState: AiUiState,
     aiMessages: List<AiChatMessage>,
+    userGeminiApiKey: String,
+    isFirebaseAiAvailable: Boolean,
     onSelectTab: (PhoneTab) -> Unit,
     onSwitchAppMode: (AppMode) -> Unit,
     onScanTvs: () -> Unit,
@@ -84,7 +87,8 @@ fun PhoneHubScreen(
     onToggleVpn: () -> Unit,
     onApplySchedule: (DailyScheduleEntity) -> Unit,
     onShareUri: (Uri, Boolean, Boolean) -> Unit,
-    onSendAiPrompt: (String) -> Unit
+    onSendAiPrompt: (String) -> Unit,
+    onSaveGeminiApiKey: (String) -> Unit
 ) {
     BackHandler {
         if (activeTab != PhoneTab.REMOTE) {
@@ -167,7 +171,7 @@ fun PhoneHubScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "${strings.appName} • ${strings.phoneMode}",
                                     style = MaterialTheme.typography.titleLarge,
@@ -184,10 +188,11 @@ fun PhoneHubScreen(
                                             .background(if (remoteSnapshot != null) StatusOnline else TextSecondary)
                                     )
                                     Text(
-                                        text = if (remoteSnapshot != null) {
-                                            "${strings.connected}: ${remoteSnapshot.tvName} ($connectedIp)"
-                                        } else {
-                                            "${strings.disconnected} ($connectedIp)"
+                                        text = when {
+                                            remoteSnapshot != null -> "${strings.connected}: ${remoteSnapshot.tvName} ($connectedIp)"
+                                            isScanningTvs -> if (strings.isArabic) "جاري البحث عن التلفاز على الواي فاي..." else "Scanning Wi-Fi for Ofoq TV..."
+                                            connectedIp.isNotBlank() -> "${strings.disconnected} ($connectedIp)"
+                                            else -> if (strings.isArabic) "غير متصل بتلفاز بعد" else "No TV connected yet"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = TextSecondary
@@ -234,6 +239,7 @@ fun PhoneHubScreen(
                                     connectedIp = connectedIp,
                                     remoteSnapshot = remoteSnapshot,
                                     discoveredTvs = discoveredTvs,
+                                    isScanningTvs = isScanningTvs,
                                     pairedTvs = pairedTvs,
                                     statusMessage = remoteStatusMessage,
                                     gpsSyncStatus = gpsSyncStatus,
@@ -249,6 +255,7 @@ fun PhoneHubScreen(
                                 PhoneTab.CUSTOMIZE -> PhoneCustomizeTab(
                                     config = config,
                                     widgets = widgets,
+                                    remoteSnapshot = remoteSnapshot,
                                     schedules = schedules,
                                     onSendCommand = onSendCommand,
                                     onApplySchedule = onApplySchedule
@@ -262,7 +269,10 @@ fun PhoneHubScreen(
                                 PhoneTab.AI -> PhoneAiDirectorTab(
                                     aiState = aiState,
                                     messages = aiMessages,
-                                    onSendPrompt = onSendAiPrompt
+                                    userGeminiApiKey = userGeminiApiKey,
+                                    isFirebaseAiAvailable = isFirebaseAiAvailable,
+                                    onSendPrompt = onSendAiPrompt,
+                                    onSaveGeminiApiKey = onSaveGeminiApiKey
                                 )
                             }
                         }

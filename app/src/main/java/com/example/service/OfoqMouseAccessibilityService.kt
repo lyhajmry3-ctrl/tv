@@ -54,6 +54,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
 
         serviceScope.launch {
             MouseControlBus.actions.collect { event ->
+                MouseControlBus.notifyUserInteraction()
                 when (event) {
                     is MouseActionEvent.Toggle -> toggleMouseOverlay()
                     is MouseActionEvent.Move -> {
@@ -67,6 +68,9 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
                     is MouseActionEvent.Scroll -> {
                         if (!MouseControlBus.isGlobalMouseActive.value) showCursorOverlay()
                         performScrollGesture(event.scrollDown)
+                    }
+                    is MouseActionEvent.GlobalAction -> {
+                        performGlobalAction(event.actionId)
                     }
                 }
             }
@@ -91,6 +95,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null) return false
+        MouseControlBus.notifyUserInteraction()
 
         // Pause interception while the user is recording a new button inside Ofoq TV Settings!
         if (MouseControlBus.isCapturingKey.value) return false
