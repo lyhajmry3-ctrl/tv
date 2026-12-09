@@ -2,6 +2,8 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -9,6 +11,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -18,6 +22,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,6 +76,9 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
                     }
                     is MouseActionEvent.GlobalAction -> {
                         performGlobalAction(event.actionId)
+                    }
+                    is MouseActionEvent.InjectText -> {
+                        injectTextIntoFocusedExternalNode(event.mode, event.text)
                     }
                 }
             }
@@ -285,6 +293,97 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
         val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, null, null)
+    }
+
+    /**
+     * Injects Arabic or English text directly into the currently focused editable field
+     * inside ANY external TV app (YouTube, SmartTube, Chrome, Settings, etc.).
+     */
+    private fun injectTextIntoFocusedExternalNode(mode: String, text: String) {
+        mainHandler.post {
+            runCatching {
+                val target = findFocusedEditableNode() ?: return@post
+                when (mode.uppercase()) {
+                    "SET" -> {
+                        applyTextToNode(target, text)
+                    }
+                    "CLEAR" -> {
+                        applyTextToNode(target, "")
+                    }
+                    "BACKSPACE" -> {
+                        val existing = target.text?.toString().orEmpty()
+                        val next = if (existing.isNotEmpty()) existing.dropLast(1) else ""
+                        applyTextToNode(target, next)
+                    }
+                    "SUBMIT" -> {
+                        if (text.isNotEmpty()) {
+                            applyTextToNode(target, text)
+                        }
+                        var submitted = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            submitted = target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        }
+                        if (!submitted) {
+                            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        }
+                    }
+                }
+            }.onFailure {
+                Log.w(TAG, "External text injection failed", it)
+            }
+        }
+    }
+
+    private fun applyTextToNode(node: AccessibilityNodeInfo, value: String): Boolean {
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+        }
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return true
+        }
+        // Fallback for WebViews & legacy Chinese TV apps: select all + clipboard paste
+        return runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("OfoqKeyboard", value))
+            val curLen = node.text?.length ?: 0
+            if (curLen > 0) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, curLen)
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+            }
+            if (value.isEmpty()) {
+                node.performAction(AccessibilityNodeInfo.ACTION_CUT)
+            } else {
+                node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
+        val direct = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (direct != null && (direct.isEditable || direct.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT })) {
+            return direct
+        }
+        val root = rootInActiveWindow ?: return direct
+        return searchEditableNode(root, preferFocused = true)
+            ?: searchEditableNode(root, preferFocused = false)
+            ?: direct
+    }
+
+    private fun searchEditableNode(node: AccessibilityNodeInfo?, preferFocused: Boolean): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val isEditable = node.isEditable ||
+            node.className?.toString()?.contains("EditText", ignoreCase = true) == true
+        if (isEditable && (!preferFocused || node.isFocused)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = searchEditableNode(node.getChild(i), preferFocused)
+            if (found != null) return found
+        }
+        return null
     }
 
     private class CursorOverlayView(context: Context) : View(context) {

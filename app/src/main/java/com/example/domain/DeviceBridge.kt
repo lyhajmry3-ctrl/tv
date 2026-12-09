@@ -2,6 +2,8 @@ package com.example.domain
 
 import android.app.ActivityManager
 import android.app.UiModeManager
+import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +31,13 @@ data class InstalledAppInfo(
     val label: String,
     val iconBitmap: Bitmap?
 )
+
+enum class HomeSetupResult {
+    OPENED_HOME_SETTINGS,
+    OPENED_CHOOSER_DIALOG,
+    OPENED_FALLBACK_DEFAULTS,
+    NEEDS_MANUAL_STEP
+}
 
 data class DeviceTelemetry(
     val localIp: String,
@@ -168,13 +177,104 @@ class DeviceBridge(private val context: Context) {
         return openSystemSettings(Settings.ACTION_HOME_SETTINGS)
     }
 
-    fun openHomeLauncherChooser(): Boolean {
-        if (openSystemSettings(Settings.ACTION_HOME_SETTINGS)) return true
-        val intent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * Stage 1 (Android 10+ / API 29+): Official RoleManager.ROLE_HOME system confirmation dialog.
+     * Returns null on Android 9 or below, or if Ofoq TV already holds the Home role.
+     */
+    fun createRequestHomeRoleIntent(): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            val rm = context.getSystemService(RoleManager::class.java) ?: return null
+            if (rm.isRoleAvailable(RoleManager.ROLE_HOME) && !rm.isRoleHeld(RoleManager.ROLE_HOME)) {
+                rm.createRequestRoleIntent(RoleManager.ROLE_HOME)
+            } else null
+        }.getOrNull()
+    }
+
+    /**
+     * Safely opens Default Home Launcher setup on Chinese & standard Android TVs
+     * WITHOUT ever uninstalling or disabling the original factory TV launcher.
+     */
+    fun openHomeLauncherChooser(): HomeSetupResult {
+        // Stage 2: Verify Settings.ACTION_HOME_SETTINGS genuinely exists on this TV firmware
+        val homeSettingsIntent = Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (canResolveActivity(homeSettingsIntent) && safeStartActivity(homeSettingsIntent)) {
+            return HomeSetupResult.OPENED_HOME_SETTINGS
         }
-        return safeStartActivity(Intent.createChooser(intent, "Home Launcher").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+
+        // Stage 3: Trigger native Android Home Chooser dialog safely via disabled-by-default alias
+        if (triggerNativeHomeChooserDialog()) {
+            return HomeSetupResult.OPENED_CHOOSER_DIALOG
+        }
+
+        // Stage 4: Open original launcher's App Details so user can safely tap ONLY "Clear Defaults"
+        if (openFallbackLauncherAppDetails()) {
+            return HomeSetupResult.OPENED_FALLBACK_DEFAULTS
+        }
+
+        return HomeSetupResult.NEEDS_MANUAL_STEP
+    }
+
+    /**
+     * Opens the original factory TV launcher's App Info page so the user can tap ONLY
+     * "Open by default -> Clear defaults" (NEVER uninstalling or disabling the factory launcher).
+     */
+    fun openFallbackLauncherAppDetails(): Boolean {
+        val (fallbackPkg, _) = findFallbackHomeLauncher()
+        if (!fallbackPkg.isNullOrBlank()) {
+            return openAppDetails(fallbackPkg)
+        }
+        return openSystemSettings(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+    }
+
+    private fun triggerNativeHomeChooserDialog(): Boolean {
+        val pm = context.packageManager
+        val alias = ComponentName(context.packageName, "com.example.OfoqHomeChooserTrigger")
+        return runCatching {
+            pm.setComponentEnabledSetting(
+                alias,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            )
+            val homeSelector = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val started = safeStartActivity(homeSelector)
+            // Keep alias enabled briefly so Android's ResolverActivity renders the Home Chooser cleanly
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching {
+                    pm.setComponentEnabledSetting(
+                        alias,
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP
+                    )
+                }
+            }, 1800L)
+            started
+        }.onFailure {
+            runCatching {
+                pm.setComponentEnabledSetting(
+                    alias,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun canResolveActivity(intent: Intent): Boolean {
+        val pm = context.packageManager
+        return runCatching {
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            resolved != null && resolved.activityInfo != null
+        }.getOrDefault(false)
     }
 
     fun openSystemSettings(action: String): Boolean {

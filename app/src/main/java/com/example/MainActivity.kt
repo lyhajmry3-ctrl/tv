@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -323,6 +324,17 @@ private fun OfoqRootApp(
         if (pendingPinGate != null) viewModel.registerUserInteraction()
     }
 
+    // CRITICAL FIX: Prevent TV on-screen keyboard from resizing/shaking the Compose window on Android TV,
+    // while keeping smooth keyboard resize behavior in Phone mode!
+    LaunchedEffect(appMode) {
+        val softMode = if (appMode == AppMode.TV) {
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        } else {
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+        runCatching { activity.window.setSoftInputMode(softMode) }
+    }
+
     // Bridge REAL Phone Remote D-Pad / OK / Back keys directly into MainActivity's key dispatcher!
     LaunchedEffect(Unit) {
         MouseControlBus.remoteKeyEvents.collect { keyCode ->
@@ -392,6 +404,30 @@ private fun OfoqRootApp(
             )
         } else {
             viewModel.launchApp(pkg)
+        }
+    }
+
+    // Android 10+ official Default Home Launcher Role request launcher (Stage 1)
+    val homeRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.refreshTelemetry()
+        if (result.resultCode != Activity.RESULT_OK && !viewModel.deviceBridge.isDefaultHomeLauncher()) {
+            viewModel.handleDefaultHomeSetupFallback()
+        }
+    }
+
+    val requestSetDefaultHome: () -> Unit = {
+        viewModel.registerUserInteraction()
+        val roleIntent = viewModel.deviceBridge.createRequestHomeRoleIntent()
+        if (roleIntent != null) {
+            runCatching {
+                homeRoleLauncher.launch(roleIntent)
+            }.onFailure {
+                viewModel.handleDefaultHomeSetupFallback()
+            }
+        } else {
+            viewModel.handleDefaultHomeSetupFallback()
         }
     }
 
@@ -565,7 +601,8 @@ private fun OfoqRootApp(
                             onOpenDreamSettings = { viewModel.deviceBridge.openDreamSettings() },
                             onOpenSystemSettings = { action -> viewModel.deviceBridge.openSystemSettings(action) },
                             onReturnOriginalOs = guardedReturnOriginalOs,
-                            onOpenHomeChooser = { viewModel.deviceBridge.openHomeLauncherChooser() }
+                            onOpenHomeChooser = requestSetDefaultHome,
+                            onOpenFallbackDefaults = viewModel::openFallbackLauncherDefaultsSafe
                         )
                     }
 

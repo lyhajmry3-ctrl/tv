@@ -65,6 +65,8 @@ data class RemoteTvSnapshot(
     val screensaverIncludePhonePhotos: Boolean = true,
     val screensaverKenBurns: Boolean = true,
     val screensaverBurnInProtection: Boolean = true,
+    val githubUpdateRepo: String = "",
+    val activeInputFieldLabel: String = "",
     val widgets: List<Pair<String, Boolean>>,
     val apps: List<Pair<String, String>> // packageName to label
 )
@@ -325,6 +327,8 @@ class PhoneLanClient(private val context: Context) {
                         screensaverIncludePhonePhotos = json.optBoolean("screensaverIncludePhonePhotos", true),
                         screensaverKenBurns = json.optBoolean("screensaverKenBurns", true),
                         screensaverBurnInProtection = json.optBoolean("screensaverBurnInProtection", true),
+                        githubUpdateRepo = json.optString("githubUpdateRepo", ""),
+                        activeInputFieldLabel = json.optString("activeInputFieldLabel", ""),
                         widgets = widgets,
                         apps = apps
                     )

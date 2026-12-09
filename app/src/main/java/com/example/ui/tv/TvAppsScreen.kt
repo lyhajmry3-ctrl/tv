@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,12 +43,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppPreferenceEntity
 import com.example.data.local.TvDashboardConfig
 import com.example.domain.InstalledAppInfo
+import com.example.service.tvRemoteTextInputTarget
 import com.example.ui.components.CinematicWallpaperBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.OfoqIcons
@@ -94,13 +99,14 @@ fun TvAppsScreen(
         }
     }
 
+    val focusManager = LocalFocusManager.current
     Box(modifier = Modifier.fillMaxSize()) {
         CinematicWallpaperBackdrop(wallpaperKey = config.wallpaperKey, scrimAlpha = 0.72f)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -139,10 +145,19 @@ fun TvAppsScreen(
                 placeholder = { Text(strings.searchApps) },
                 leadingIcon = { Icon(OfoqIcons.Search, contentDescription = null) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .tvFocusFrame(label = strings.searchApps, shape = RoundedCornerShape(16.dp))
+                    .tvRemoteTextInputTarget(
+                        fieldId = "tv_apps_search",
+                        label = strings.searchApps,
+                        shape = RoundedCornerShape(16.dp),
+                        currentTextProvider = { searchQuery },
+                        onTextChanged = { searchQuery = it },
+                        onSubmit = { focusManager.clearFocus() }
+                    )
                     .testTag("tv_apps_search_input")
             )
 

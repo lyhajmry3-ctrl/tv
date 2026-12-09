@@ -68,6 +68,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Disabled-by-default alias toggled briefly ONLY when user taps "Set as Default Launcher"
+             to safely pop Android's native Home Chooser dialog on Chinese Android TVs. -->
+        <activity-alias
+            android:name=".OfoqHomeChooserTrigger"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".service.OfoqMouseAccessibilityService"
             android:exported="false"

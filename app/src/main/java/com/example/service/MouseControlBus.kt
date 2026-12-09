@@ -15,6 +15,7 @@ sealed interface MouseActionEvent {
     data object Click : MouseActionEvent
     data class Scroll(val scrollDown: Boolean) : MouseActionEvent
     data class GlobalAction(val actionId: Int) : MouseActionEvent
+    data class InjectText(val mode: String, val text: String) : MouseActionEvent
 }
 
 object MouseControlBus {

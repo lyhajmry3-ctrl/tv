@@ -5,5 +5,6 @@
     android:accessibilityFlags="flagRequestFilterKeyEvents|flagDefault"
     android:canPerformGestures="true"
     android:canRequestFilterKeyEvents="true"
+    android:canRetrieveWindowContent="true"
     android:description="@string/mouse_accessibility_description"
     android:notificationTimeout="50" />

@@ -23,6 +23,7 @@ import com.example.domain.ApkInstallResult
 import com.example.domain.AppUpdateState
 import com.example.domain.DeviceBridge
 import com.example.domain.DeviceTelemetry
+import com.example.domain.HomeSetupResult
 import com.example.domain.InstalledAppInfo
 import com.example.domain.OfoqAppUpdater
 import com.example.domain.OfoqScreensaverImageLoader
@@ -39,6 +40,7 @@ import com.example.network.TvLanServer
 import com.example.service.MouseActionEvent
 import com.example.service.MouseControlBus
 import com.example.service.OfoqVpnService
+import com.example.service.TvRemoteInputBus
 import com.example.service.VpnControlBus
 import com.example.service.VpnDnsProfile
 import kotlinx.coroutines.CancellationException
@@ -349,6 +351,53 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             repository.updateConfig { it.copy(autoLaunchOnBoot = enabled) }
             MouseControlBus.saveAutoLaunchOnBoot(getApplication(), enabled)
         }
+    }
+
+    fun handleDefaultHomeSetupFallback() {
+        registerUserInteraction()
+        val isAr = config.value.languageCode == "ar"
+        when (deviceBridge.openHomeLauncherChooser()) {
+            HomeSetupResult.OPENED_HOME_SETTINGS -> {
+                showBanner(
+                    if (isAr) "اختر (أفق TV) من القائمة — الواجهة القديمة تبقى سليمة دائماً للرجوع إليها متى شئت."
+                    else "Select Ofoq TV from the list — your original launcher stays completely safe."
+                )
+            }
+            HomeSetupResult.OPENED_CHOOSER_DIALOG -> {
+                showBanner(
+                    if (isAr) "اختر (أفق TV) ثم (دائماً) — الواجهة القديمة لا تُحذف أبداً."
+                    else "Choose Ofoq TV -> Always — your original launcher is never deleted."
+                )
+            }
+            HomeSetupResult.OPENED_FALLBACK_DEFAULTS -> {
+                showBanner(
+                    if (isAr) "اضغط (الفتح افتراضياً ← إلغاء الافتراضي) فقط بدون حذف، ثم اضغط Home واختر أفق TV."
+                    else "Tap Open by default -> Clear defaults only (never uninstall), then press Home and pick Ofoq TV."
+                )
+            }
+            HomeSetupResult.NEEDS_MANUAL_STEP -> {
+                showBanner(
+                    if (isAr) "افتح إعدادات التلفاز ← التطبيقات ← التطبيقات الافتراضية ← تطبيق الشاشة الرئيسية ← أفق TV."
+                    else "Open TV Settings -> Apps -> Default Apps -> Home App -> Ofoq TV."
+                )
+            }
+        }
+        refreshTelemetry()
+    }
+
+    fun openFallbackLauncherDefaultsSafe() {
+        registerUserInteraction()
+        val isAr = config.value.languageCode == "ar"
+        val opened = deviceBridge.openFallbackLauncherAppDetails()
+        showBanner(
+            if (opened) {
+                if (isAr) "ملاحظة آمنة: اضغط (الفتح افتراضياً ← إلغاء الإعدادات الافتراضية) فقط — لا تحذف الواجهة القديمة أبداً!"
+                else "Safe tip: tap Open by default -> Clear defaults ONLY — never uninstall the original launcher!"
+            } else {
+                if (isAr) "افتح إعدادات النظام ← التطبيقات ← التطبيقات الافتراضية لاختيار أفق TV."
+                else "Open System Settings -> Apps -> Default Apps to pick Ofoq TV."
+            }
+        )
     }
 
     fun setUserGeminiApiKey(apiKey: String) {
@@ -1052,6 +1101,8 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             put("screensaverIncludePhonePhotos", cfg.screensaverIncludePhonePhotos)
             put("screensaverKenBurns", cfg.screensaverKenBurns)
             put("screensaverBurnInProtection", cfg.screensaverBurnInProtection)
+            put("githubUpdateRepo", cfg.githubUpdateRepo)
+            put("activeInputFieldLabel", TvRemoteInputBus.activeFieldLabel.value)
             put("widgets", JSONArray().apply {
                 wList.forEach { w ->
                     put(JSONObject().apply {
@@ -1301,6 +1352,45 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 deviceBridge.switchToOriginalLauncher()
                 true to "Switching to original launcher"
             }
+            "REMOTE_TEXT_INPUT" -> {
+                val mode = payload.optString("mode", "SET").uppercase()
+                val text = payload.optString("text", "")
+                val handledInternally = TvRemoteInputBus.dispatchToInternalField(mode, text)
+                if (handledInternally) {
+                    true to if (isAr) "تمت الكتابة في التلفاز" else "Typed on TV"
+                } else if (MouseControlBus.isServiceRunning.value) {
+                    MouseControlBus.dispatch(MouseActionEvent.InjectText(mode, text))
+                    true to if (isAr) "تم إرسال النص للتطبيق المفتوح" else "Typed into active TV app"
+                } else {
+                    if (mode == "SUBMIT") {
+                        MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_ENTER)
+                        true to "ENTER"
+                    } else if (mode == "BACKSPACE") {
+                        MouseControlBus.dispatchRemoteKey(KeyEvent.KEYCODE_DEL)
+                        true to "DEL"
+                    } else {
+                        false to if (isAr) {
+                            "حدد حقل الكتابة في التلفاز أولاً (أو فعّل إمكانية الوصول للكتابة داخل التطبيقات الخارجية)"
+                        } else {
+                            "Focus a text field on TV first (or enable Accessibility for external apps)"
+                        }
+                    }
+                }
+            }
+            "SET_GITHUB_REPO" -> {
+                val repo = payload.optString("repo", "").trim()
+                if (repo.isNotBlank()) {
+                    setGithubUpdateRepo(repo)
+                    val normalized = appUpdater.normalizeRepoSlug(repo).ifBlank { repo }
+                    true to if (isAr) "تم حفظ مستودع التحديثات: $normalized" else "Saved repo: $normalized"
+                } else {
+                    false to if (isAr) "أدخل اسم المستودع بصيغة username/repo" else "Enter repo as username/repo"
+                }
+            }
+            "CHECK_APP_UPDATES" -> {
+                checkForAppUpdates(silentIfUpToDate = false)
+                true to if (isAr) "جارٍ فحص التحديثات على التلفاز..." else "Checking updates on TV..."
+            }
             "APPLY_AI_DIRECTIVE" -> {
                 applyDirectiveLocally(payload)
                 true to "AI directive applied"
@@ -1398,7 +1488,9 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = phoneLanClient.sendCommand(host, action, payload)
             res.onSuccess { msg ->
-                if (!action.startsWith("MOUSE_MOVE")) {
+                val isHighFreq = action.startsWith("MOUSE_MOVE") ||
+                    (action == "REMOTE_TEXT_INPUT" && payload.optString("mode", "SET").uppercase() in setOf("SET", "BACKSPACE"))
+                if (!isHighFreq) {
                     _remoteStatusMessage.value = "✓ $msg"
                     _remoteSnapshot.value = phoneLanClient.fetchStatus(host)
                 }

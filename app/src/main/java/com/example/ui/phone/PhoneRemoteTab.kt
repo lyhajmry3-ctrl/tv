@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PairedTvEntity
@@ -65,6 +68,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 @Composable
@@ -87,6 +91,8 @@ fun PhoneRemoteTab(
 ) {
     val strings = LocalAppStrings.current
     var manualIp by remember(connectedIp) { mutableStateOf(connectedIp) }
+    var liveTvText by remember { mutableStateOf("") }
+    var liveTypingTouched by remember { mutableStateOf(false) }
     var quickNote by remember { mutableStateOf("") }
     var autoSyncedOnce by remember { mutableStateOf(false) }
 
@@ -96,6 +102,16 @@ fun PhoneRemoteTab(
         if (granted) {
             onSyncGpsTime()
         }
+    }
+
+    // Push live phone keyboard changes straight into the focused TV text box (~90ms debounce for zero lag!)
+    LaunchedEffect(liveTvText, liveTypingTouched, connectedIp) {
+        if (!liveTypingTouched || connectedIp.isBlank()) return@LaunchedEffect
+        delay(90L)
+        onSendCommand(
+            "REMOTE_TEXT_INPUT",
+            JSONObject().put("mode", "SET").put("text", liveTvText)
+        )
     }
 
     // Automatically push phone GPS region & exact clock to TV once connected to a real TV
@@ -211,6 +227,124 @@ fun PhoneRemoteTab(
                             style = MaterialTheme.typography.labelLarge,
                             color = if (statusMessage.startsWith("⚠")) AccentAmber else StatusOnline
                         )
+                    }
+                }
+            }
+        }
+
+        // 1.5 Live Phone-to-TV Remote Keyboard (Instant typing into ANY focused TV text field!)
+        item {
+            val activeFieldName = remoteSnapshot?.activeInputFieldLabel.orEmpty()
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("phone_live_tv_keyboard_card"),
+                isHighlighted = activeFieldName.isNotBlank()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            OfoqIcons.Search,
+                            contentDescription = null,
+                            tint = if (activeFieldName.isNotBlank()) AccentEmerald else MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (strings.isArabic) "⌨️ كيبورد التلفاز المباشر" else "⌨️ Live TV Keyboard",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                            Text(
+                                text = if (activeFieldName.isNotBlank()) {
+                                    if (strings.isArabic) "✓ جاهز للكتابة مباشرة في: $activeFieldName"
+                                    else "✓ Typing live into: $activeFieldName"
+                                } else {
+                                    if (strings.isArabic) {
+                                        "حدد أي خانة كتابة في التلفاز (داخل أفق TV أو يوتيوب والمتصفح) واكتب هنا ليظهر فوراً على الشاشة!"
+                                    } else {
+                                        "Focus any text box on your TV (in Ofoq TV, YouTube, or Browser) and type here live!"
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (activeFieldName.isNotBlank()) AccentEmerald else TextSecondary
+                            )
+                        }
+                    }
+
+                    val submitLiveText = {
+                        onSendCommand(
+                            "REMOTE_TEXT_INPUT",
+                            JSONObject().put("mode", "SUBMIT").put("text", liveTvText)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = liveTvText,
+                        onValueChange = {
+                            liveTypingTouched = true
+                            liveTvText = it
+                        },
+                        placeholder = {
+                            Text(
+                                if (strings.isArabic) "اكتب هنا ليدخل النص فوراً في التلفاز..."
+                                else "Type here to write directly on TV..."
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { submitLiveText() }),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("phone_live_tv_keyboard_input")
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = submitLiveText,
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .height(48.dp)
+                                .testTag("phone_live_tv_keyboard_submit")
+                        ) {
+                            Icon(OfoqIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (strings.isArabic) "بحث / موافق" else "Search / Enter", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (liveTvText.isNotEmpty()) {
+                                    liveTypingTouched = false
+                                    liveTvText = liveTvText.dropLast(1)
+                                }
+                                onSendCommand("REMOTE_TEXT_INPUT", JSONObject().put("mode", "BACKSPACE"))
+                            },
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .height(48.dp)
+                                .testTag("phone_live_tv_keyboard_backspace")
+                        ) {
+                            Text("⌫", style = MaterialTheme.typography.titleMedium)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                liveTypingTouched = false
+                                liveTvText = ""
+                                onSendCommand("REMOTE_TEXT_INPUT", JSONObject().put("mode", "CLEAR"))
+                            },
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .height(48.dp)
+                                .testTag("phone_live_tv_keyboard_clear")
+                        ) {
+                            Text(if (strings.isArabic) "مسح" else "Clear", maxLines = 1)
+                        }
                     }
                 }
             }

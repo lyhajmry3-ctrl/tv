@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,8 +62,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TvDashboardConfig
 import com.example.data.local.WidgetConfigEntity
@@ -74,6 +79,7 @@ import com.example.domain.ScreensaverCategory
 import com.example.network.OFOQ_LAN_PORT
 import com.example.service.MouseControlBus
 import com.example.service.VpnDnsProfile
+import com.example.service.tvRemoteTextInputTarget
 import com.example.ui.components.CinematicWallpaperBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.OfoqIcons
@@ -151,14 +157,38 @@ fun TvSettingsScreen(
     onOpenDreamSettings: () -> Unit,
     onOpenSystemSettings: (String) -> Unit,
     onReturnOriginalOs: () -> Unit,
-    onOpenHomeChooser: () -> Unit
+    onOpenHomeChooser: () -> Unit,
+    onOpenFallbackDefaults: () -> Unit
 ) {
     BackHandler { onBack() }
     val strings = LocalAppStrings.current
+    val focusManager = LocalFocusManager.current
     var captureTarget by remember { mutableStateOf<String?>(null) } // "MOUSE" or "NETWORK"
     var showSetPinModal by remember { mutableStateOf(false) }
-    var customDnsInput by remember(config.customDnsServer) { mutableStateOf(config.customDnsServer) }
-    var githubRepoInput by remember(config.githubUpdateRepo) { mutableStateOf(config.githubUpdateRepo) }
+    var showSafeDefaultsGuide by remember { mutableStateOf(false) }
+
+    // Use rememberSaveable so TV IME / scroll recompositions NEVER wipe user-typed text!
+    var customDnsInput by rememberSaveable { mutableStateOf(config.customDnsServer) }
+    var githubRepoInput by rememberSaveable { mutableStateOf(config.githubUpdateRepo) }
+    var lastSyncedRepoFromDb by remember { mutableStateOf(config.githubUpdateRepo) }
+
+    // Sync only when DB value changes externally (e.g. saved from Phone app), never wiping local typing
+    LaunchedEffect(config.githubUpdateRepo) {
+        if (config.githubUpdateRepo != lastSyncedRepoFromDb) {
+            lastSyncedRepoFromDb = config.githubUpdateRepo
+            if (config.githubUpdateRepo.isNotBlank()) {
+                githubRepoInput = config.githubUpdateRepo
+            }
+        }
+    }
+
+    val commitSaveGithubRepo = {
+        val trimmed = githubRepoInput.trim()
+        if (trimmed.isNotBlank()) {
+            onSaveGithubRepo(trimmed)
+        }
+    }
+
     val initialFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -179,7 +209,7 @@ fun TvSettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(16.dp)
         ) {
             Row(
@@ -744,16 +774,31 @@ fun TvSettingsScreen(
 
                             if (config.vpnDnsProfile == VpnDnsProfile.CUSTOM.key) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val saveDns = {
+                                        onSetVpnProfile(VpnDnsProfile.CUSTOM.key, customDnsInput)
+                                        focusManager.clearFocus()
+                                    }
                                     OutlinedTextField(
                                         value = customDnsInput,
                                         onValueChange = { customDnsInput = it },
                                         placeholder = { Text("1.1.1.1") },
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+                                        keyboardActions = KeyboardActions(onDone = { saveDns() }),
                                         shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .tvRemoteTextInputTarget(
+                                                fieldId = "settings_custom_dns",
+                                                label = if (strings.isArabic) "خادم DNS المخصص" else "Custom DNS",
+                                                shape = RoundedCornerShape(12.dp),
+                                                currentTextProvider = { customDnsInput },
+                                                onTextChanged = { customDnsInput = it },
+                                                onSubmit = saveDns
+                                            )
                                     )
                                     Button(
-                                        onClick = { onSetVpnProfile(VpnDnsProfile.CUSTOM.key, customDnsInput) },
+                                        onClick = saveDns,
                                         modifier = Modifier.tvFocusFrame(label = if (strings.isArabic) "حفظ" else "Save", shape = RoundedCornerShape(24.dp))
                                     ) {
                                         Text(if (strings.isArabic) "حفظ" else "Save")
@@ -851,20 +896,82 @@ fun TvSettingsScreen(
                                     onValueChange = { githubRepoInput = it },
                                     placeholder = { Text("username/repo") },
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        imeAction = ImeAction.Done,
+                                        autoCorrectEnabled = false
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            commitSaveGithubRepo()
+                                            focusManager.clearFocus()
+                                        }
+                                    ),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown &&
+                                                (keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER ||
+                                                    keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                                            ) {
+                                                commitSaveGithubRepo()
+                                                focusManager.clearFocus()
+                                                true
+                                            } else false
+                                        }
+                                        .tvRemoteTextInputTarget(
+                                            fieldId = "settings_github_repo",
+                                            label = if (strings.isArabic) "رابط مستودع GitHub للتحديثات" else "GitHub Update Repo",
+                                            shape = RoundedCornerShape(12.dp),
+                                            currentTextProvider = { githubRepoInput },
+                                            onTextChanged = { githubRepoInput = it },
+                                            onSubmit = {
+                                                commitSaveGithubRepo()
+                                                focusManager.clearFocus()
+                                            },
+                                            onFocusLost = {
+                                                val trimmed = githubRepoInput.trim()
+                                                if (trimmed.isNotBlank() && trimmed != config.githubUpdateRepo) {
+                                                    onSaveGithubRepo(trimmed)
+                                                }
+                                            }
+                                        )
                                         .testTag("github_repo_input")
                                 )
                                 val saveRepoLabel = if (strings.isArabic) "حفظ المستودع" else "Save Repo"
                                 Button(
-                                    onClick = { onSaveGithubRepo(githubRepoInput) },
+                                    onClick = {
+                                        commitSaveGithubRepo()
+                                        focusManager.clearFocus()
+                                    },
                                     modifier = Modifier
                                         .tvFocusFrame(label = saveRepoLabel, shape = RoundedCornerShape(24.dp))
                                         .testTag("save_github_repo_btn")
                                 ) {
                                     Text(saveRepoLabel, maxLines = 1)
                                 }
+                            }
+
+                            if (config.githubUpdateRepo.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(OfoqIcons.CheckCircle, contentDescription = null, tint = StatusOnline, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = if (strings.isArabic) "✓ المستودع المحفوظ حالياً: ${config.githubUpdateRepo} (يمكنك أيضاً تعديله من تطبيق الهاتف)"
+                                        else "✓ Saved repo: ${config.githubUpdateRepo} (also editable from Phone app)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = StatusOnline
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = if (strings.isArabic) "تلميح: اضغط موافق بالكيبورد أو اكتب الرابط من تطبيق الهاتف وسيُحفظ تلقائياً."
+                                    else "Tip: press Done on keyboard or set this directly from your Phone app.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AccentAmber
+                                )
                             }
 
                             TvSwitchRow(
@@ -1101,12 +1208,20 @@ fun TvSettingsScreen(
                                 onCheckedChange = onSetAutoLaunchOnBoot
                             )
 
-                            Text(text = strings.originalSystemSubtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                            Text(
+                                text = if (strings.isArabic) {
+                                    "ضمان أمان 100%: الواجهة الأصلية للتلفاز لا تُحذف ولا تُعطّل أبداً، وتبقى سليمة تماماً كخيار احتياطي للعودة إليها بضغطة واحدة في أي وقت."
+                                } else {
+                                    "100% Safe: Your original factory TV launcher is NEVER uninstalled or disabled and always stays ready as a 1-tap fallback."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AccentEmerald
+                            )
                             if (telemetry.fallbackLauncherLabel != null) {
                                 Text(
-                                    text = "${if (strings.isArabic) "النظام الاحتياطي المكتشف:" else "Detected fallback launcher:"} ${telemetry.fallbackLauncherLabel}",
+                                    text = "${if (strings.isArabic) "النظام الاحتياطي السليم المكتشف:" else "Detected safe fallback launcher:"} ${telemetry.fallbackLauncherLabel}",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = AccentEmerald
+                                    color = TextSecondary
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1135,6 +1250,24 @@ fun TvSettingsScreen(
                                     Icon(OfoqIcons.Swap, contentDescription = null, tint = AccentAmber)
                                     Spacer(Modifier.width(6.dp))
                                     Text(strings.switchToOriginalOs, color = AccentAmber, maxLines = 1)
+                                }
+                            }
+                            if (!telemetry.isDefaultHomeLauncher) {
+                                val safeDefaultsLbl = if (strings.isArabic) {
+                                    "إلغاء الاختيار التلقائي للواجهة القديمة فقط (بدون حذف)"
+                                } else {
+                                    "Clear Old Launcher Default Only (Never Uninstalls)"
+                                }
+                                OutlinedButton(
+                                    onClick = { showSafeDefaultsGuide = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tvFocusFrame(label = safeDefaultsLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("safe_clear_old_defaults_btn")
+                                ) {
+                                    Icon(OfoqIcons.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(safeDefaultsLbl, maxLines = 1)
                                 }
                             }
                         }
@@ -1402,6 +1535,61 @@ fun TvSettingsScreen(
                 onDismiss = { showSetPinModal = false }
             )
         }
+    }
+
+    // Reassuring Non-Destructive Default Launcher Guide Dialog
+    if (showSafeDefaultsGuide) {
+        AlertDialog(
+            onDismissRequest = { showSafeDefaultsGuide = false },
+            title = {
+                Text(
+                    if (strings.isArabic) "تثبيت أفق TV بدون حذف الواجهة القديمة"
+                    else "Set Ofoq TV Default (100% Safe)"
+                )
+            },
+            text = {
+                Text(
+                    text = if (strings.isArabic) {
+                        "اطمئن تماماً: الواجهة الأصلية للتلفاز لن تُحذف ولن تُعطّل أبداً، وتبقى سليمة 100% للعودة إليها في أي وقت.\n\n" +
+                            "لفتح نافذة اختيار الواجهة في الشاشات الصينية:\n" +
+                            "1) اضغط (فتح صفحة الإعداد) بالأسفل.\n" +
+                            "2) اختر فقط (الفتح افتراضياً / Open by default) ← (إلغاء الإعدادات الافتراضية / Clear defaults) — لا تضغط إلغاء تثبيت أو تعطيل.\n" +
+                            "3) اضغط زر Home بالريموت واختر (أفق TV) ← (دائماً / Always)."
+                    } else {
+                        "100% Safe: Your original TV launcher is NEVER uninstalled or disabled and always remains available.\n\n" +
+                            "1) Tap Open Page below.\n" +
+                            "2) Tap ONLY Open by default -> Clear defaults (do NOT uninstall or disable).\n" +
+                            "3) Press Home on your remote and choose Ofoq TV -> Always."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSafeDefaultsGuide = false
+                        onOpenFallbackDefaults()
+                    },
+                    modifier = Modifier.tvFocusFrame(
+                        label = if (strings.isArabic) "فتح صفحة الإعداد" else "Open Page",
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                ) {
+                    Text(if (strings.isArabic) "فتح صفحة الإعداد" else "Open Page")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSafeDefaultsGuide = false },
+                    modifier = Modifier.tvFocusFrame(
+                        label = if (strings.isArabic) "إغلاق" else "Close",
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                ) {
+                    Text(if (strings.isArabic) "إغلاق" else "Close")
+                }
+            }
+        )
     }
 
     // Hardware Remote Button Capture Dialog

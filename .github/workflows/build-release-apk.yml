@@ -75,7 +75,7 @@ jobs:
             cp .env.example .env
           fi
           if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
+            base64 --decode --ignore-garbage debug.keystore.base64 > debug.keystore
           fi
 
       - name: Prepare Release Keystore (Secrets or Zero-Friction Auto Key)
@@ -86,9 +86,10 @@ jobs:
           SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          rm -f "$KEYSTORE_FILE"
           if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_PASS" ]; then
             echo "Using permanent Release Keystore from GitHub Secrets."
-            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "$SECRET_KEYSTORE_B64" | base64 --decode --ignore-garbage > "$KEYSTORE_FILE"
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${SECRET_STORE_PASS}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${SECRET_KEY_PASS}" >> "$GITHUB_ENV"

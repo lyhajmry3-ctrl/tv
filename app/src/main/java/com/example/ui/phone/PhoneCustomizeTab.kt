@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.ui.components.OfoqIcons
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -32,9 +34,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.data.local.DailyScheduleEntity
 import com.example.data.local.TvDashboardConfig
@@ -56,6 +61,7 @@ import com.example.ui.components.wallpaperDrawableForKey
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.OfoqAccent
+import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.TextSecondary
 import com.example.ui.tv.widgetDisplayName
 import org.json.JSONObject
@@ -84,6 +90,13 @@ fun PhoneCustomizeTab(
     val activeSsPhonePhotos = remoteSnapshot?.screensaverIncludePhonePhotos ?: config.screensaverIncludePhonePhotos
     val activeSsKenBurns = remoteSnapshot?.screensaverKenBurns ?: config.screensaverKenBurns
     val activeSsBurnIn = remoteSnapshot?.screensaverBurnInProtection ?: config.screensaverBurnInProtection
+    val activeGithubRepo = remoteSnapshot?.githubUpdateRepo?.ifBlank { config.githubUpdateRepo } ?: config.githubUpdateRepo
+    var phoneGithubRepoInput by rememberSaveable { mutableStateOf(activeGithubRepo) }
+    LaunchedEffect(activeGithubRepo) {
+        if (activeGithubRepo.isNotBlank() && phoneGithubRepoInput.isBlank()) {
+            phoneGithubRepoInput = activeGithubRepo
+        }
+    }
 
     val effectiveWidgets: List<Pair<String, Boolean>> = if (remoteSnapshot != null && remoteSnapshot.widgets.isNotEmpty()) {
         remoteSnapshot.widgets
@@ -458,6 +471,72 @@ fun PhoneCustomizeTab(
                                     Text(if (strings.isArabic) "تفعيل" else "Apply")
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Remote TV Auto-Update Repository Setup (GitHub Releases)
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth().testTag("phone_github_updater_card")) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(OfoqIcons.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = if (strings.isArabic) "رابط التحديث التلقائي للتلفاز (GitHub)" else "TV Auto-Update Repo (GitHub)",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White
+                        )
+                    }
+                    Text(
+                        text = if (strings.isArabic) {
+                            "اكتب أو الصق اسم مستودع GitHub هنا (مثل username/repo) واحفظه مباشرة على التلفاز بدون الحاجة لكتابته بالريموت."
+                        } else {
+                            "Paste your GitHub repository (e.g. username/repo) here to save it directly on the TV."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                    if (activeGithubRepo.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(OfoqIcons.CheckCircle, contentDescription = null, tint = StatusOnline, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (strings.isArabic) "المحفوظ في التلفاز: $activeGithubRepo" else "Saved on TV: $activeGithubRepo",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = StatusOnline
+                            )
+                        }
+                    }
+                    val sendRepo = {
+                        if (phoneGithubRepoInput.isNotBlank()) {
+                            onSendCommand("SET_GITHUB_REPO", JSONObject().put("repo", phoneGithubRepoInput.trim()))
+                        }
+                    }
+                    OutlinedTextField(
+                        value = phoneGithubRepoInput,
+                        onValueChange = { phoneGithubRepoInput = it },
+                        placeholder = { Text("username/repo") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+                        keyboardActions = KeyboardActions(onDone = { sendRepo() }),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("phone_github_repo_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = sendRepo,
+                            modifier = Modifier.weight(1f).testTag("phone_save_github_repo_btn")
+                        ) {
+                            Text(if (strings.isArabic) "حفظ على التلفاز" else "Save on TV")
+                        }
+                        OutlinedButton(
+                            onClick = { onSendCommand("CHECK_APP_UPDATES", JSONObject()) },
+                            modifier = Modifier.weight(1f).testTag("phone_check_tv_updates_btn")
+                        ) {
+                            Icon(OfoqIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (strings.isArabic) "فحص التحديث" else "Check Now")
                         }
                     }
                 }

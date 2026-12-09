@@ -16,13 +16,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,11 +45,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.local.TvDashboardConfig
+import com.example.service.tvRemoteTextInputTarget
 import com.example.ui.components.CinematicWallpaperBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.OfoqIcons
@@ -118,13 +123,14 @@ fun TvWebHubScreen(
         )
     }
 
+    val focusManager = LocalFocusManager.current
     Box(modifier = Modifier.fillMaxSize()) {
         CinematicWallpaperBackdrop(wallpaperKey = config.wallpaperKey, scrimAlpha = 0.78f)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -187,12 +193,29 @@ fun TvWebHubScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val submitActiveUrl = {
+                        val target = if (customUrlInput.startsWith("http")) customUrlInput else "https://$customUrlInput"
+                        activeUrl = target
+                        webViewRef?.loadUrl(target)
+                        focusManager.clearFocus()
+                    }
                     OutlinedTextField(
                         value = customUrlInput,
                         onValueChange = { customUrlInput = it },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submitActiveUrl() }),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .tvRemoteTextInputTarget(
+                                fieldId = "tv_web_active_url",
+                                label = if (strings.isArabic) "رابط المتصفح" else "Browser URL",
+                                shape = RoundedCornerShape(12.dp),
+                                currentTextProvider = { customUrlInput },
+                                onTextChanged = { customUrlInput = it },
+                                onSubmit = submitActiveUrl
+                            )
                     )
                     Button(
                         onClick = {
@@ -261,12 +284,28 @@ fun TvWebHubScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
+                                    val openEnteredUrl = {
+                                        val target = if (customUrlInput.startsWith("http")) customUrlInput else "https://$customUrlInput"
+                                        activeUrl = target
+                                        focusManager.clearFocus()
+                                    }
                                     OutlinedTextField(
                                         value = customUrlInput,
                                         onValueChange = { customUrlInput = it },
                                         singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                        keyboardActions = KeyboardActions(onGo = { openEnteredUrl() }),
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .tvRemoteTextInputTarget(
+                                                fieldId = "tv_web_home_url",
+                                                label = if (strings.isArabic) "رابط موقع الويب" else "Website URL",
+                                                shape = RoundedCornerShape(14.dp),
+                                                currentTextProvider = { customUrlInput },
+                                                onTextChanged = { customUrlInput = it },
+                                                onSubmit = openEnteredUrl
+                                            )
                                     )
                                     Button(
                                         onClick = {
