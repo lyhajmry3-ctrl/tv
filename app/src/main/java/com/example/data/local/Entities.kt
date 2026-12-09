@@ -1,0 +1,112 @@
+package com.example.data.local
+
+import android.view.KeyEvent
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "tv_dashboard_config")
+data class TvDashboardConfig(
+    @PrimaryKey val id: Int = 1,
+    val tvName: String = "أفق TV - الصالة",
+    val languageCode: String = "ar",
+    val wallpaperKey: String = "aurora", // aurora, desert, cinema, or custom:<filePath>
+    val accentKey: String = "sapphire", // sapphire, gold, emerald, crimson
+    val activeSceneName: String = "المشهد السينمائي",
+    val cityKey: String = "riyadh",
+    val calculationMethod: String = "UMM_AL_QURA",
+    val hijriOffsetDays: Int = 0,
+    val isAmbientMode: Boolean = false,
+    val use24HourClock: Boolean = false,
+    val cachedTempC: Int = 24,
+    val cachedWeatherAr: String = "صافي ومعتدل",
+    val cachedWeatherEn: String = "Clear & Mild",
+    val cachedWeatherUpdatedMs: Long = 0L,
+    // Virtual Mouse & Remote Key Remapping
+    val mouseToggleKeyCode: Int = KeyEvent.KEYCODE_MENU,
+    val networkShortcutKeyCode: Int = 0,
+    val mouseSpeed: Int = 3,
+    // Phone GPS Location & Clock Sync
+    val useCustomGpsLocation: Boolean = false,
+    val customLatitude: Double = 24.7136,
+    val customLongitude: Double = 46.6753,
+    val customCityName: String = "",
+    val customTimezoneHours: Double = 3.0,
+    val clockOffsetMs: Long = 0L,
+    // One-Tap VPN DNS Shield
+    val vpnDnsProfile: String = "CLOUDFLARE",
+    val customDnsServer: String = "1.1.1.1",
+    // Cinematic Screensaver & Android DreamService
+    val screensaverTimeoutMinutes: Int = 3,
+    val screensaverSlideSeconds: Int = 18,
+    val screensaverSource: String = "MIXED", // MIXED, SCENIC, PHOTOS
+    val screensaverKenBurns: Boolean = true,
+    val screensaverShowClockWeather: Boolean = true,
+    val screensaverShowPrayer: Boolean = true,
+    val screensaverShowAzkarNotes: Boolean = true,
+    val screensaverBurnInProtection: Boolean = true
+)
+
+@Entity(tableName = "widget_configs")
+data class WidgetConfigEntity(
+    @PrimaryKey val widgetId: String,
+    val enabled: Boolean = true,
+    val sortOrder: Int = 0
+)
+
+@Entity(tableName = "custom_notes")
+data class CustomNoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val body: String,
+    val isPhoneNote: Boolean = true,
+    val isPinned: Boolean = true,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "app_preferences")
+data class AppPreferenceEntity(
+    @PrimaryKey val packageName: String,
+    val isFavorite: Boolean = false,
+    val isHidden: Boolean = false
+)
+
+@Entity(tableName = "daily_schedules")
+data class DailyScheduleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timeSlot: String,
+    val sceneTitle: String,
+    val description: String,
+    val accentKey: String = "sapphire",
+    val wallpaperKey: String = "aurora",
+    val widgetsCsv: String = "PRAYER,CLOCK_WEATHER,APPS,DEVICE,AZKAR_NOTES,MEDIA"
+)
+
+@Entity(tableName = "paired_tvs")
+data class PairedTvEntity(
+    @PrimaryKey val hostIp: String,
+    val tvName: String,
+    val port: Int = 8765,
+    val lastConnectedMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "shared_media")
+data class SharedMediaEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fileName: String,
+    val localPath: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val receivedAtMs: Long = System.currentTimeMillis()
+) {
+    val isImage: Boolean
+        get() = mimeType.startsWith("image/", ignoreCase = true) ||
+            fileName.lowercase().let {
+                it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp")
+            }
+
+    val isVideo: Boolean
+        get() = mimeType.startsWith("video/", ignoreCase = true) ||
+            fileName.lowercase().let {
+                it.endsWith(".mp4") || it.endsWith(".mkv") || it.endsWith(".webm")
+            }
+}

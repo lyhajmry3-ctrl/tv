@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">أفق TV</string>
+    <string name="mouse_accessibility_description">تمكّن خدمة الماوس الافتراضي في أفق TV من تحويل أي زر تختاره في الريموت إلى ماوس يعمل فوق جميع التطبيقات (بما فيها التطبيقات التي لا تستجيب للريموت) مع النقر والتمرير واختصار فتح الشبكة.</string>
+</resources>

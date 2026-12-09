@@ -1,0 +1,6 @@
+{
+  "name": "أفق TV",
+  "description": "نظام تلفاز ذكي حديث بواجهة سينمائية وإعدادات كاملة، مع ريموت هاتف يعمل بدون إنترنت ومساعد ذكاء اصطناعي لتخصيص الشاشة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

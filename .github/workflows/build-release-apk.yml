@@ -1,0 +1,158 @@
+name: Build Ofoq TV Release APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (e.g. v1.1). Leave empty for auto tag.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ofoq-tv-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-release-apk:
+    name: Build & Publish OfoqTV-Release.apk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses & install API 36.1
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+          sdkmanager "platforms;android-36.1" || true
+
+      - name: Setup Gradle & build cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable & .env exists
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+            cp .env.example .env
+          fi
+
+      - name: Prepare Release Keystore (Secrets or Zero-Friction Auto Key)
+        shell: bash
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_PASS" ]; then
+            echo "Using permanent Release Keystore from GitHub Secrets."
+            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${SECRET_STORE_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${SECRET_KEY_PASS}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
+          else
+            echo "No custom KEYSTORE_BASE64 secret found; generating temporary release upload keystore..."
+            TEMP_PASS="ofoqtv_auto_sign_2026"
+            echo "::add-mask::${TEMP_PASS}"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias upload \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
+              -dname "CN=Ofoq TV, OU=TV, O=Ofoq, L=Riyadh, S=Riyadh, C=SA"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=auto" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Minified Release APK (R8 + Shrink Resources)
+        shell: bash
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare Release APK output & measure size
+        id: apk_info
+        shell: bash
+        run: |
+          mkdir -p dist
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Release APK was not found!"
+            exit 1
+          fi
+
+          APK_OUT="dist/OfoqTV-Release.apk"
+          cp "$APK_SRC" "$APK_OUT"
+
+          SIZE_BYTES=$(stat -c%s "$APK_OUT")
+          SIZE_MB=$(awk "BEGIN {printf \"%.2f\", ${SIZE_BYTES}/1048576}")
+
+          TAG_NAME="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG_NAME" ]; then
+            TAG_NAME="v1.0-build.${GITHUB_RUN_NUMBER}"
+          fi
+
+          echo "apk_path=${APK_OUT}" >> "$GITHUB_OUTPUT"
+          echo "apk_size_mb=${SIZE_MB}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## ✅ تم بناء أفق TV بنجاح (Ofoq TV Release APK)"
+            echo ""
+            echo "- **اسم الملف:** \`OfoqTV-Release.apk\`"
+            echo "- **الحجم النهائي المضغوط (R8):** \`${SIZE_MB} MB\`"
+            echo "- **الإصدار (Tag):** \`${TAG_NAME}\`"
+            echo "- **نوع التوقيع:** \`${SIGNING_MODE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfoqTV-Release-APK
+          path: ${{ steps.apk_info.outputs.apk_path }}
+          retention-days: 30
+
+      - name: Publish Release APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.apk_info.outputs.tag_name }}
+          name: "Ofoq TV ${{ steps.apk_info.outputs.tag_name }}"
+          generate_release_notes: false
+          files: ${{ steps.apk_info.outputs.apk_path }}
+          body: |
+            ## 📺 أفق TV — نسخة Release مضغوطة (Ofoq TV)
+
+            - **الملف الجاهز للتثبيت:** `OfoqTV-Release.apk`
+            - **الحجم بعد ضغط R8 وتقليص الموارد:** `${{ steps.apk_info.outputs.apk_size_mb }} MB`
+            - **يدعم:** التلفاز الصيني / Android TV + وضع التحكم من الهاتف + شاشة التوقف السينمائية + الفأرة الافتراضية + VPN + مزامنة GPS بدون خدمات جوجل.
+
+            > **طريقة التثبيت:** حمّل ملف `OfoqTV-Release.apk` من قسم **Assets** بالأسفل وثبّته مباشرة على التلفاز والهاتف.

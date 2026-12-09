@@ -1,0 +1,410 @@
+package com.example.ui.phone
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.ui.components.OfoqIcons
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import com.example.data.local.DailyScheduleEntity
+import com.example.data.local.TvDashboardConfig
+import com.example.data.local.WidgetConfigEntity
+import com.example.domain.PrayerTimeEngine
+import com.example.ui.components.GlassCard
+import com.example.ui.components.wallpaperDrawableForKey
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.AccentAmber
+import com.example.ui.theme.OfoqAccent
+import com.example.ui.theme.TextSecondary
+import com.example.ui.tv.widgetDisplayName
+import org.json.JSONObject
+
+@Composable
+fun PhoneCustomizeTab(
+    config: TvDashboardConfig,
+    widgets: List<WidgetConfigEntity>,
+    schedules: List<DailyScheduleEntity>,
+    onSendCommand: (String, JSONObject) -> Unit,
+    onApplySchedule: (DailyScheduleEntity) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var noteTitle by remember { mutableStateOf("") }
+    var noteBody by remember { mutableStateOf("") }
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        // 1. Live TV Widgets Toggle & Reorder (Offline LAN)
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.widgetsVisibility, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    val sorted = widgets.sortedBy { it.sortOrder }
+                    sorted.forEachIndexed { idx, w ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = widgetDisplayName(w.widgetId, strings),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                enabled = idx > 0,
+                                onClick = {
+                                    onSendCommand(
+                                        "MOVE_WIDGET",
+                                        JSONObject().put("widgetId", w.widgetId).put("moveUp", true)
+                                    )
+                                }
+                            ) {
+                                Icon(OfoqIcons.ArrowUp, contentDescription = "Move Up", tint = if (idx > 0) Color.White else TextSecondary)
+                            }
+                            IconButton(
+                                enabled = idx < sorted.lastIndex,
+                                onClick = {
+                                    onSendCommand(
+                                        "MOVE_WIDGET",
+                                        JSONObject().put("widgetId", w.widgetId).put("moveUp", false)
+                                    )
+                                }
+                            ) {
+                                Icon(OfoqIcons.ArrowDown, contentDescription = "Move Down", tint = if (idx < sorted.lastIndex) Color.White else TextSecondary)
+                            }
+                            Switch(
+                                checked = w.enabled,
+                                onCheckedChange = { enabled ->
+                                    onSendCommand(
+                                        "TOGGLE_WIDGET",
+                                        JSONObject().put("widgetId", w.widgetId).put("enabled", enabled)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Push Custom Note to TV
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(OfoqIcons.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(strings.addNoteToTv, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    }
+                    OutlinedTextField(
+                        value = noteTitle,
+                        onValueChange = { noteTitle = it },
+                        placeholder = { Text(strings.noteTitleHint) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("phone_note_title_input")
+                    )
+                    OutlinedTextField(
+                        value = noteBody,
+                        onValueChange = { noteBody = it },
+                        placeholder = { Text(strings.noteBodyHint) },
+                        minLines = 2,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("phone_note_body_input")
+                    )
+                    Button(
+                        onClick = {
+                            if (noteBody.isNotBlank()) {
+                                onSendCommand(
+                                    "PUSH_NOTE",
+                                    JSONObject()
+                                        .put("title", noteTitle.ifBlank { if (strings.isArabic) "ملاحظة من الهاتف" else "Phone Note" })
+                                        .put("body", noteBody)
+                                )
+                                noteTitle = ""
+                                noteBody = ""
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("push_note_to_tv_btn")
+                    ) {
+                        Text(strings.pushToTv)
+                    }
+                }
+            }
+        }
+
+        // 3. Wallpapers, Accent, Language & Prayer City
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(strings.displayAndLook, style = MaterialTheme.typography.titleLarge, color = Color.White)
+
+                    val wallpapers = listOf(
+                        Triple("arch", "معمار أندلسي", "Andalusian"),
+                        Triple("ocean", "شاطئ القمر", "Moon Ocean"),
+                        Triple("aurora", "شفق الجبال", "Aurora"),
+                        Triple("desert", "صحراء ليلية", "Desert"),
+                        Triple("cinema", "زجاج سينمائي", "Cinema")
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(wallpapers) { (key, ar, en) ->
+                            val selected = config.wallpaperKey == key
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(114.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        if (selected) 2.dp else 1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.14f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable {
+                                        onSendCommand("SET_WALLPAPER", JSONObject().put("wallpaperKey", key))
+                                    }
+                                    .padding(6.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = wallpaperDrawableForKey(key)),
+                                    contentDescription = if (strings.isArabic) ar else en,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(10.dp))
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(if (strings.isArabic) ar else en, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            }
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(OfoqAccent.entries) { accent ->
+                            FilterChip(
+                                selected = config.accentKey == accent.key,
+                                onClick = { onSendCommand("SET_ACCENT", JSONObject().put("accentKey", accent.key)) },
+                                label = { Text(if (strings.isArabic) accent.labelAr else accent.labelEn) },
+                                leadingIcon = {
+                                    Box(Modifier.size(12.dp).clip(CircleShape).background(accent.primary))
+                                }
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilterChip(
+                            selected = config.languageCode == "ar",
+                            onClick = { onSendCommand("SET_LANGUAGE", JSONObject().put("language", "ar")) },
+                            label = { Text("العربية") }
+                        )
+                        FilterChip(
+                            selected = config.languageCode == "en",
+                            onClick = { onSendCommand("SET_LANGUAGE", JSONObject().put("language", "en")) },
+                            label = { Text("English") }
+                        )
+                    }
+
+                    Text(strings.city, style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PrayerTimeEngine.cities) { city ->
+                            FilterChip(
+                                selected = config.cityKey == city.key,
+                                onClick = { onSendCommand("SET_PRAYER_CITY", JSONObject().put("cityKey", city.key)) },
+                                label = { Text(if (strings.isArabic) city.nameAr else city.nameEn) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3.5 Remote TV Cinematic Screensaver Controls (Offline LAN)
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(OfoqIcons.Crescent, contentDescription = null, tint = AccentAmber)
+                            Text(
+                                text = if (strings.isArabic) "شاشة التوقف السينمائية" else "TV Screensaver",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onSendCommand("SET_AMBIENT", JSONObject().put("enabled", !config.isAmbientMode))
+                            }
+                        ) {
+                            Text(
+                                if (config.isAmbientMode) {
+                                    if (strings.isArabic) "إيقاف" else "Stop"
+                                } else {
+                                    if (strings.isArabic) "تشغيل الآن" else "Start Now"
+                                }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (strings.isArabic) "مدة الخمول قبل التشغيل التلقائي:" else "Auto-idle timeout:",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextSecondary
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(0, 1, 3, 5, 10, 15)) { mins ->
+                            FilterChip(
+                                selected = config.screensaverTimeoutMinutes == mins,
+                                onClick = {
+                                    onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("timeoutMinutes", mins))
+                                },
+                                label = {
+                                    Text(
+                                        if (mins == 0) {
+                                            if (strings.isArabic) "إيقاف" else "Off"
+                                        } else {
+                                            if (strings.isArabic) "$mins د" else "${mins}m"
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val sources = listOf(
+                            Triple("MIXED", "الكل + صوري", "Mixed + Photos"),
+                            Triple("SCENIC", "خلفيات فنية", "Scenic Only"),
+                            Triple("PHOTOS", "صوري فقط", "Photos Only")
+                        )
+                        items(sources) { (key, ar, en) ->
+                            FilterChip(
+                                selected = config.screensaverSource == key,
+                                onClick = {
+                                    onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("source", key))
+                                },
+                                label = { Text(if (strings.isArabic) ar else en) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (strings.isArabic) "حركة تقريب سينمائية (Ken Burns)" else "Ken Burns Slow Motion",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = config.screensaverKenBurns,
+                            onCheckedChange = { v ->
+                                onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("kenBurns", v))
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (strings.isArabic) "حماية الشاشة من الاحتراق" else "Burn-In Protection Shift",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = config.screensaverBurnInProtection,
+                            onCheckedChange = { v ->
+                                onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("burnInProtection", v))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Smart Daily Schedules (Generated by AI Director)
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(OfoqIcons.Sparkle, contentDescription = null, tint = AccentAmber)
+                        Text(strings.dailySchedules, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    }
+                    if (schedules.isEmpty()) {
+                        Text(strings.noSchedulesYet, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    } else {
+                        schedules.forEach { schedule ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${schedule.timeSlot} • ${schedule.sceneTitle}", style = MaterialTheme.typography.titleMedium, color = AccentAmber)
+                                    Text(schedule.description, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                                }
+                                OutlinedButton(onClick = { onApplySchedule(schedule) }) {
+                                    Text(if (strings.isArabic) "تفعيل" else "Apply")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
