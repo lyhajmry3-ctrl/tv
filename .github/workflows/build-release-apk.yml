@@ -34,17 +34,35 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses & install API 36.1
+      - name: Prepare preinstalled Android SDK, licenses & API 36.1
         shell: bash
         run: |
-          set +o pipefail
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          set -o pipefail
-          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
-          sdkmanager "platforms;android-36.1" || true
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          if [ -x "${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER=$(find "${SDK_DIR}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Using sdkmanager: $SDKMANAGER"
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" || true
+          else
+            echo "sdkmanager not found; relying on preinstalled SDK & Gradle auto-download."
+          fi
+
+          # Ensure standard Android SDK license files exist so AGP can auto-install any missing packages cleanly
+          mkdir -p "${SDK_DIR}/licenses"
+          grep -q "24333f8a63b6825ea9c5514f83c2829b004d1fee" "${SDK_DIR}/licenses/android-sdk-license" 2>/dev/null || \
+            printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" >> "${SDK_DIR}/licenses/android-sdk-license"
 
       - name: Setup Gradle & build cache
         uses: gradle/actions/setup-gradle@v4
@@ -55,6 +73,9 @@ jobs:
           chmod +x ./gradlew
           if [ ! -f ".env" ] && [ -f ".env.example" ]; then
             cp .env.example .env
+          fi
+          if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
           fi
 
       - name: Prepare Release Keystore (Secrets or Zero-Friction Auto Key)
