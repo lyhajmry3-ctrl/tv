@@ -35,8 +35,8 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
     private var cursorView: CursorOverlayView? = null
     private var cursorParams: WindowManager.LayoutParams? = null
 
-    private var cursorX = 400f
-    private var cursorY = 300f
+    private var cursorX = 640f
+    private var cursorY = 360f
     private var screenW = 1280
     private var screenH = 720
     private var holdStreak = 0
@@ -44,6 +44,8 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Hydrate saved custom remote key mappings immediately (works even after TV reboot!)
+        MouseControlBus.loadSettings(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         updateScreenBounds()
         cursorX = screenW / 2f
@@ -55,15 +57,15 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
                 when (event) {
                     is MouseActionEvent.Toggle -> toggleMouseOverlay()
                     is MouseActionEvent.Move -> {
-                        if (!MouseControlBus.isMouseActive.value) showCursorOverlay()
+                        if (!MouseControlBus.isGlobalMouseActive.value) showCursorOverlay()
                         moveCursor(event.dx, event.dy)
                     }
                     is MouseActionEvent.Click -> {
-                        if (!MouseControlBus.isMouseActive.value) showCursorOverlay()
+                        if (!MouseControlBus.isGlobalMouseActive.value) showCursorOverlay()
                         performTouchClick(cursorX, cursorY)
                     }
                     is MouseActionEvent.Scroll -> {
-                        if (!MouseControlBus.isMouseActive.value) showCursorOverlay()
+                        if (!MouseControlBus.isGlobalMouseActive.value) showCursorOverlay()
                         performScrollGesture(event.scrollDown)
                     }
                 }
@@ -89,11 +91,15 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null) return false
+
+        // Pause interception while the user is recording a new button inside Ofoq TV Settings!
+        if (MouseControlBus.isCapturingKey.value) return false
+
         val code = event.keyCode
         val mouseKey = MouseControlBus.mouseToggleKeyCode.value
         val netKey = MouseControlBus.networkShortcutKeyCode.value
 
-        // 1. Custom Remote Button -> Toggle Virtual Mouse (COMPLETELY consumes original TV action)
+        // 1. Custom Remote Button -> Toggle Virtual Mouse globally (blocks original TV action!)
         if (mouseKey > 0 && code == mouseKey) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 toggleMouseOverlay()
@@ -101,7 +107,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // 2. Custom Remote Button -> Open Network/Wi-Fi Settings directly (consumes original action)
+        // 2. Custom Remote Button -> Open Network/Wi-Fi Settings directly (blocks original action!)
         if (netKey > 0 && code == netKey) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 openNetworkSettings()
@@ -109,10 +115,10 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // 3. When Virtual Mouse is active, convert TV D-Pad into full cursor + click + scroll for ANY app!
-        if (!MouseControlBus.isMouseActive.value) return false
+        // 3. When Global Virtual Mouse is active, convert TV D-Pad into full cursor + click + scroll for ANY app!
+        if (!MouseControlBus.isGlobalMouseActive.value) return false
 
-        val baseStep = 14f + (MouseControlBus.mouseSpeed.value * 9f)
+        val baseStep = 16f + (MouseControlBus.mouseSpeed.value * 10f)
         return when (code) {
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_DPAD_DOWN,
@@ -120,7 +126,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     val now = System.currentTimeMillis()
-                    holdStreak = if (now - lastMoveTimeMs < 240L) (holdStreak + 1).coerceAtMost(8) else 0
+                    holdStreak = if (now - lastMoveTimeMs < 260L) (holdStreak + 1).coerceAtMost(9) else 0
                     lastMoveTimeMs = now
                     val step = baseStep * (1f + holdStreak * 0.28f)
                     when (code) {
@@ -137,7 +143,6 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 8) {
-                    // Long press OK -> scroll down in non-TV touch apps
                     performScrollGesture(scrollDown = true)
                 } else if (event.action == KeyEvent.ACTION_UP && event.repeatCount == 0) {
                     performTouchClick(cursorX, cursorY)
@@ -177,7 +182,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
     }
 
     private fun toggleMouseOverlay() {
-        if (MouseControlBus.isMouseActive.value) {
+        if (MouseControlBus.isGlobalMouseActive.value) {
             hideCursorOverlay()
         } else {
             showCursorOverlay()
@@ -190,16 +195,19 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
         screenH = dm.heightPixels.coerceAtLeast(240)
     }
 
+    @Suppress("RtlHardcoded")
     private fun showCursorOverlay() {
         mainHandler.post {
             if (cursorView != null) {
-                MouseControlBus.setMouseActive(true)
+                MouseControlBus.setGlobalMouseActive(true)
                 return@post
             }
             updateScreenBounds()
+            cursorX = cursorX.coerceIn(24f, (screenW - 24).toFloat())
+            cursorY = cursorY.coerceIn(24f, (screenH - 24).toFloat())
             val wm = windowManager ?: return@post
             val view = CursorOverlayView(this)
-            val sizePx = (44 * resources.displayMetrics.density).toInt()
+            val sizePx = (48 * resources.displayMetrics.density).toInt()
             val params = WindowManager.LayoutParams(
                 sizePx,
                 sizePx,
@@ -210,7 +218,8 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.TOP or Gravity.START
+                // CRITICAL: Always use Gravity.LEFT (NOT Gravity.START) so RTL Arabic TVs never invert or push the cursor off-screen!
+                gravity = Gravity.TOP or Gravity.LEFT
                 x = cursorX.toInt() - sizePx / 2
                 y = cursorY.toInt() - sizePx / 2
             }
@@ -218,7 +227,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
                 wm.addView(view, params)
                 cursorView = view
                 cursorParams = params
-                MouseControlBus.setMouseActive(true)
+                MouseControlBus.setGlobalMouseActive(true)
             }.onFailure {
                 Log.e(TAG, "Failed to attach virtual mouse overlay", it)
             }
@@ -234,7 +243,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
             }
             cursorView = null
             cursorParams = null
-            MouseControlBus.setMouseActive(false)
+            MouseControlBus.setGlobalMouseActive(false)
         }
     }
 
@@ -278,14 +287,19 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#38BDF8")
             style = Paint.Style.STROKE
-            strokeWidth = 4f
+            strokeWidth = 5f
+        }
+        private val outerWhitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E6FFFFFF")
+            color = Color.parseColor("#F5FFFFFF")
             style = Paint.Style.FILL
         }
         private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#4438BDF8")
+            color = Color.parseColor("#5538BDF8")
             style = Paint.Style.FILL
         }
 
@@ -303,9 +317,10 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
             val cx = width / 2f
             val cy = height / 2f
             val r = (minOf(width, height) / 2f) - 4f
-            canvas.drawCircle(cx, cy, if (isFlashing) r else r * 0.82f, haloPaint)
-            canvas.drawCircle(cx, cy, r * 0.60f, ringPaint)
-            canvas.drawCircle(cx, cy, r * 0.28f, fillPaint)
+            canvas.drawCircle(cx, cy, if (isFlashing) r else r * 0.84f, haloPaint)
+            canvas.drawCircle(cx, cy, r * 0.62f, ringPaint)
+            canvas.drawCircle(cx, cy, r * 0.68f, outerWhitePaint)
+            canvas.drawCircle(cx, cy, r * 0.26f, fillPaint)
         }
     }
 }

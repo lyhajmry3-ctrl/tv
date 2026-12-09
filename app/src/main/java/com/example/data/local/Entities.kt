@@ -43,7 +43,18 @@ data class TvDashboardConfig(
     val screensaverShowClockWeather: Boolean = true,
     val screensaverShowPrayer: Boolean = true,
     val screensaverShowAzkarNotes: Boolean = true,
-    val screensaverBurnInProtection: Boolean = true
+    val screensaverBurnInProtection: Boolean = true,
+    val screensaverCategoriesCsv: String = "NATURE,SACRED,LANDMARKS,SHAPES",
+    val screensaverIncludePhonePhotos: Boolean = true,
+    // TV Remote Focus Engine & Accessibility UX
+    val focusStyle: String = "GLOW_ZOOM", // GLOW_ZOOM, GOLD_CRISP, NEON_CYAN
+    val remoteFocusSounds: Boolean = true,
+    val showRemoteGuideBar: Boolean = true,
+    // Parental PIN Lock
+    val parentalPinEnabled: Boolean = false,
+    val parentalPinCode: String = "0000",
+    val lockSettingsWithPin: Boolean = true,
+    val lockOriginalOsWithPin: Boolean = true
 )
 
 @Entity(tableName = "widget_configs")
@@ -67,7 +78,8 @@ data class CustomNoteEntity(
 data class AppPreferenceEntity(
     @PrimaryKey val packageName: String,
     val isFavorite: Boolean = false,
-    val isHidden: Boolean = false
+    val isHidden: Boolean = false,
+    val isLocked: Boolean = false
 )
 
 @Entity(tableName = "daily_schedules")

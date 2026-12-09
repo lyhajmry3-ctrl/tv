@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +66,8 @@ import com.example.data.local.WidgetIds
 import com.example.domain.CalcMethod
 import com.example.domain.DeviceTelemetry
 import com.example.domain.PrayerTimeEngine
+import com.example.domain.ScreensaverCatalog
+import com.example.domain.ScreensaverCategory
 import com.example.network.OFOQ_LAN_PORT
 import com.example.service.MouseControlBus
 import com.example.service.VpnDnsProfile
@@ -73,6 +75,9 @@ import com.example.ui.components.CinematicWallpaperBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.OfoqIcons
 import com.example.ui.components.PairingMatrixVisual
+import com.example.ui.components.TvFocusStyle
+import com.example.ui.components.TvPinLockDialog
+import com.example.ui.components.tvFocusFrame
 import com.example.ui.components.wallpaperDrawableForKey
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentAmber
@@ -93,10 +98,18 @@ fun TvSettingsScreen(
     isVpnConnected: Boolean,
     vpnActiveDns: String,
     vpnQueriesProtected: Long,
+    sleepTimerRemainingSec: Int,
+    phonePhotoCount: Int,
     onBack: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetWallpaper: (String) -> Unit,
     onSetAccent: (String) -> Unit,
+    onSetFocusStyle: (String) -> Unit,
+    onSetRemoteFocusSounds: (Boolean) -> Unit,
+    onSetShowRemoteGuideBar: (Boolean) -> Unit,
+    onBoostRam: () -> Unit,
+    onSetSleepTimer: (Int) -> Unit,
+    onUpdateParentalPin: (enabled: Boolean?, pinCode: String?, lockSettings: Boolean?, lockOriginalOs: Boolean?) -> Unit,
     onSetCity: (String) -> Unit,
     onSetCalcMethod: (String) -> Unit,
     onSetHijriOffset: (Int) -> Unit,
@@ -110,7 +123,18 @@ fun TvSettingsScreen(
     onToggleVpn: () -> Unit,
     onSetVpnProfile: (String, String?) -> Unit,
     onOpenVpnSettings: () -> Unit,
-    onUpdateScreensaver: (timeoutMinutes: Int?, slideSeconds: Int?, source: String?, kenBurns: Boolean?, showClockWeather: Boolean?, showPrayer: Boolean?, showAzkarNotes: Boolean?, burnInProtection: Boolean?) -> Unit,
+    onUpdateScreensaver: (
+        timeoutMinutes: Int?,
+        slideSeconds: Int?,
+        source: String?,
+        categoriesCsv: String?,
+        includePhonePhotos: Boolean?,
+        kenBurns: Boolean?,
+        showClockWeather: Boolean?,
+        showPrayer: Boolean?,
+        showAzkarNotes: Boolean?,
+        burnInProtection: Boolean?
+    ) -> Unit,
     onPreviewScreensaver: () -> Unit,
     onOpenDreamSettings: () -> Unit,
     onOpenSystemSettings: (String) -> Unit,
@@ -120,7 +144,21 @@ fun TvSettingsScreen(
     BackHandler { onBack() }
     val strings = LocalAppStrings.current
     var captureTarget by remember { mutableStateOf<String?>(null) } // "MOUSE" or "NETWORK"
+    var showSetPinModal by remember { mutableStateOf(false) }
     var customDnsInput by remember(config.customDnsServer) { mutableStateOf(config.customDnsServer) }
+    val initialFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
+
+    // Pause both In-App & Global Accessibility mouse key interception while recording a physical remote button!
+    DisposableEffect(captureTarget) {
+        MouseControlBus.setCapturingKey(captureTarget != null)
+        onDispose {
+            MouseControlBus.setCapturingKey(false)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         CinematicWallpaperBackdrop(wallpaperKey = config.wallpaperKey, scrimAlpha = 0.78f)
@@ -136,7 +174,13 @@ fun TvSettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("tv_settings_back_button")) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .focusRequester(initialFocus)
+                        .tvFocusFrame(label = strings.back, shape = CircleShape)
+                        .testTag("tv_settings_back_button")
+                ) {
                     Icon(OfoqIcons.ArrowBack, contentDescription = strings.back, tint = Color.White)
                 }
                 Text(
@@ -150,32 +194,74 @@ fun TvSettingsScreen(
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 28.dp),
+                contentPadding = PaddingValues(bottom = 76.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // 1. Virtual Mouse & Custom Remote Button Remapping
+                // 1. TV Remote Focus Clarity & Navigation Sounds
                 item {
-                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_mouse_card"), isHighlighted = true) {
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_focus_card"), isHighlighted = true) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(OfoqIcons.Mouse, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        text = if (strings.isArabic) "الماوس الافتراضي وتخصيص أزرار الريموت" else "Virtual Mouse & Remote Key Remap",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = Color.White
-                                    )
-                                }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(OfoqIcons.Sparkle, contentDescription = null, tint = AccentAmber)
+                                Text(
+                                    text = if (strings.isArabic) "وضوح مؤشر الريموت وأصوات التنقل" else "TV Remote Focus Style & Sounds",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
                             }
                             Text(
                                 text = if (strings.isArabic) {
-                                    "حدّد أي زر في الريموت لتشغيل الماوس الافتراضي (فيُلغي وظيفته الأصلية ويحكم التطبيقات التي لا تستجيب للريموت)، وزر اختصار اختياري لفتح الشبكة فوراً."
+                                    "اختر شكل الإطار الواضح الذي يحيط بالزر المحدد أثناء التنقل بالريموت للتعرف على مكانك فوراً:"
                                 } else {
-                                    "Bind any physical remote button to toggle the Virtual Mouse (blocking its default action and making touch-only apps controllable by D-Pad), plus an optional Network key."
+                                    "Choose how highlighted items appear when navigating with your TV remote:"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(TvFocusStyle.entries) { style ->
+                                    val label = if (strings.isArabic) style.labelAr else style.labelEn
+                                    FilterChip(
+                                        selected = config.focusStyle.equals(style.key, ignoreCase = true),
+                                        onClick = { onSetFocusStyle(style.key) },
+                                        label = { Text(label) },
+                                        modifier = Modifier.tvFocusFrame(label = label, shape = RoundedCornerShape(10.dp))
+                                    )
+                                }
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "أصوات تنقل هادئة عند التحرك والضغط بالريموت" else "Soft Remote Navigation Click Sounds",
+                                checked = config.remoteFocusSounds,
+                                onCheckedChange = onSetRemoteFocusSounds
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "إظهار شريط الدليل السفلي (اسم الزر المحدد الآن)" else "Show Bottom Remote Focus Guide Bar",
+                                checked = config.showRemoteGuideBar,
+                                onCheckedChange = onSetShowRemoteGuideBar
+                            )
+                        }
+                    }
+                }
+
+                // 2. Virtual Mouse & Custom Remote Button Remapping (Instant + Global)
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_mouse_card"), isHighlighted = isMouseActive) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(OfoqIcons.Mouse, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = if (strings.isArabic) "الماوس الافتراضي وتخصيص أزرار الريموت" else "Virtual Mouse & Remote Key Remap",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                text = if (strings.isArabic) {
+                                    "يعمل الماوس الآن فوراً داخل أفق TV وبديل جوجل بدون فتح الإعدادات! اختر زر الريموت المفضل لك أدناه لتشغيله وإيقافه بضغطة واحدة."
+                                } else {
+                                    "Mouse works immediately inside Ofoq TV & Web Hub without Settings redirects! Pick your favorite remote key below."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary
@@ -185,35 +271,34 @@ fun TvSettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val toggleMouseLabel = if (isMouseActive) {
+                                    if (strings.isArabic) "إيقاف الماوس الآن" else "Turn Mouse OFF"
+                                } else {
+                                    if (strings.isArabic) "🖱️ تشغيل الماوس فوراً" else "🖱️ Activate Mouse Now"
+                                }
                                 Button(
-                                    onClick = onOpenAccessibilitySettings,
+                                    onClick = onToggleMouse,
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isMouseServiceRunning) StatusOnline else AccentAmber,
+                                        containerColor = if (isMouseActive) StatusOnline else MaterialTheme.colorScheme.primary,
                                         contentColor = ObsidianBg
                                     ),
-                                    modifier = Modifier.weight(1f).testTag("enable_mouse_accessibility_btn")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = toggleMouseLabel, shape = RoundedCornerShape(24.dp))
+                                        .testTag("settings_toggle_mouse_btn")
                                 ) {
-                                    Text(
-                                        text = if (isMouseServiceRunning) {
-                                            if (strings.isArabic) "✓ خدمة الماوس مفعّلة" else "✓ Mouse Service ON"
-                                        } else {
-                                            if (strings.isArabic) "تفعيل خدمة الماوس" else "Enable Accessibility"
-                                        },
-                                        maxLines = 1
-                                    )
+                                    Text(text = toggleMouseLabel, maxLines = 1)
                                 }
+
+                                val mouseKeyBtnLabel = "${if (strings.isArabic) "تحديد زر الماوس:" else "Bind Mouse Key:"} ${MouseControlBus.keyCodeDisplayName(config.mouseToggleKeyCode)}"
                                 OutlinedButton(
-                                    onClick = onToggleMouse,
-                                    modifier = Modifier.weight(1f).testTag("settings_toggle_mouse_btn")
+                                    onClick = { captureTarget = "MOUSE" },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = mouseKeyBtnLabel, shape = RoundedCornerShape(24.dp))
+                                        .testTag("capture_mouse_key_btn")
                                 ) {
-                                    Text(
-                                        text = if (isMouseActive) {
-                                            if (strings.isArabic) "إخفاء الماوس" else "Hide Mouse"
-                                        } else {
-                                            if (strings.isArabic) "تجربة الماوس" else "Test Mouse"
-                                        },
-                                        maxLines = 1
-                                    )
+                                    Text(text = mouseKeyBtnLabel, maxLines = 1)
                                 }
                             }
 
@@ -221,27 +306,50 @@ fun TvSettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = { captureTarget = "MOUSE" },
-                                    modifier = Modifier.weight(1f).testTag("capture_mouse_key_btn")
-                                ) {
-                                    Text(
-                                        text = "${if (strings.isArabic) "زر الماوس:" else "Mouse Key:"} ${MouseControlBus.keyCodeDisplayName(config.mouseToggleKeyCode)}",
-                                        maxLines = 1
-                                    )
-                                }
+                                val netBtnLabel = "${if (strings.isArabic) "زر الشبكة:" else "Net Key:"} ${MouseControlBus.keyCodeDisplayName(config.networkShortcutKeyCode)}"
                                 OutlinedButton(
                                     onClick = { captureTarget = "NETWORK" },
-                                    modifier = Modifier.weight(1f).testTag("capture_network_key_btn")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = netBtnLabel, shape = RoundedCornerShape(24.dp))
+                                        .testTag("capture_network_key_btn")
+                                ) {
+                                    Text(text = netBtnLabel, maxLines = 1)
+                                }
+
+                                val accLabel = if (isMouseServiceRunning) {
+                                    if (strings.isArabic) "✓ يعمل فوق كل التطبيقات" else "✓ Active Over All Apps"
+                                } else {
+                                    if (strings.isArabic) "تفعيل فوق التطبيقات الخارجية" else "Enable Over External Apps"
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenAccessibilitySettings,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = accLabel, shape = RoundedCornerShape(24.dp))
+                                        .testTag("enable_mouse_accessibility_btn")
                                 ) {
                                     Text(
-                                        text = "${if (strings.isArabic) "زر الشبكة:" else "Net Key:"} ${MouseControlBus.keyCodeDisplayName(config.networkShortcutKeyCode)}",
+                                        text = accLabel,
+                                        color = if (isMouseServiceRunning) StatusOnline else AccentAmber,
                                         maxLines = 1
                                     )
                                 }
                             }
 
-                            // Quick preset remote buttons (for touch users or standard Chinese TV remotes)
+                            if (!isMouseServiceRunning) {
+                                Text(
+                                    text = if (strings.isArabic) {
+                                        "ملاحظة (مرة واحدة فقط): ليعمل الماوس أيضاً فوق التطبيقات الخارجية مثل يوتيوب، اضغط (تفعيل فوق التطبيقات الخارجية) ⟵ إمكانية الوصول (Accessibility) ⟵ أفق TV ⟵ تشغيل."
+                                    } else {
+                                        "Optional 1-time step for external apps: tap Enable Over External Apps → Accessibility → Ofoq TV → ON."
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AccentAmber
+                                )
+                            }
+
+                            // Quick preset remote buttons
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val presets = listOf(
                                     KeyEvent.KEYCODE_MENU to "MENU",
@@ -255,7 +363,8 @@ fun TvSettingsScreen(
                                     FilterChip(
                                         selected = config.mouseToggleKeyCode == code,
                                         onClick = { onSetMouseKeyCode(code) },
-                                        label = { Text(label) }
+                                        label = { Text(label) },
+                                        modifier = Modifier.tvFocusFrame(label = "زر $label", shape = RoundedCornerShape(10.dp))
                                     )
                                 }
                             }
@@ -279,48 +388,322 @@ fun TvSettingsScreen(
                     }
                 }
 
-                // 2. One-Tap Built-In VPN DNS Shield
+                // 3. Zero-Bloat 5-Category Non-Repeating Screensaver Galleries
+                item {
+                    val selectedCats = ScreensaverCategory.parseCsv(config.screensaverCategoriesCsv)
+                    val totalSlides = ScreensaverCatalog.countForCategories(
+                        categoriesCsv = config.screensaverCategoriesCsv,
+                        includePhonePhotos = config.screensaverIncludePhonePhotos,
+                        phonePhotoCount = phonePhotoCount
+                    )
+                    val estMinutes = ((totalSlides * config.screensaverSlideSeconds) / 60).coerceAtLeast(1)
+
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_screensaver_card"), isHighlighted = true) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(OfoqIcons.Crescent, contentDescription = null, tint = AccentAmber)
+                                Text(
+                                    text = if (strings.isArabic) "شاشة التوقف المتجددة (بدون تكرار)" else "Non-Repeating Screensaver Galleries",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                text = if (strings.isArabic) {
+                                    "اختر القوائم التي تحبها (يمكن اختيار أكثر من قائمة) — بدون أي زيادة في حجم التطبيق (~3 MB). المختار حالياً: $totalSlides خلفية ≈ $estMinutes دقيقة بدون تكرار!"
+                                } else {
+                                    "Pick your favorite galleries (multi-select) with zero APK bloat (~3 MB). Current mix: $totalSlides unique slides ≈ $estMinutes min without repeating!"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AccentEmerald
+                            )
+
+                            // 5 Category Multi-Select Chips
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(ScreensaverCategory.entries) { cat ->
+                                    val isSelected = cat in selectedCats
+                                    val catLabel = if (strings.isArabic) cat.labelAr else cat.labelEn
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            val next = if (isSelected && selectedCats.size > 1) {
+                                                selectedCats - cat
+                                            } else {
+                                                selectedCats + cat
+                                            }
+                                            onUpdateScreensaver(
+                                                null, null, null,
+                                                ScreensaverCategory.toCsv(next),
+                                                null, null, null, null, null, null
+                                            )
+                                        },
+                                        label = { Text(catLabel) },
+                                        leadingIcon = if (isSelected) {
+                                            { Icon(OfoqIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        modifier = Modifier.tvFocusFrame(label = catLabel, shape = RoundedCornerShape(10.dp))
+                                    )
+                                }
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "دمج صور الهاتف المرسلة مع القوائم ($phonePhotoCount صورة)" else "Mix Shared Phone Photos ($phonePhotoCount photos)",
+                                checked = config.screensaverIncludePhonePhotos,
+                                onCheckedChange = { v ->
+                                    onUpdateScreensaver(null, null, null, null, v, null, null, null, null, null)
+                                }
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                val previewLabel = if (strings.isArabic) "معاينة شاشة التوقف الآن" else "Preview Now"
+                                Button(
+                                    onClick = onPreviewScreensaver,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = previewLabel, shape = RoundedCornerShape(24.dp))
+                                        .testTag("preview_screensaver_btn")
+                                ) {
+                                    Icon(OfoqIcons.Play, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(previewLabel, maxLines = 1)
+                                }
+                                val dreamLabel = if (strings.isArabic) "شاشة توقف النظام" else "System Dream"
+                                OutlinedButton(
+                                    onClick = onOpenDreamSettings,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = dreamLabel, shape = RoundedCornerShape(24.dp))
+                                        .testTag("open_dream_settings_btn")
+                                ) {
+                                    Icon(OfoqIcons.Settings, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(dreamLabel, maxLines = 1)
+                                }
+                            }
+
+                            Text(
+                                text = if (strings.isArabic) "بدء التشغيل التلقائي بعد خمول:" else "Auto-start after idle timeout:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextSecondary
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf(0, 1, 2, 3, 5, 10, 15)) { mins ->
+                                    val lbl = if (mins == 0) (if (strings.isArabic) "إيقاف" else "Off")
+                                    else (if (strings.isArabic) "$mins د" else "${mins}m")
+                                    FilterChip(
+                                        selected = config.screensaverTimeoutMinutes == mins,
+                                        onClick = { onUpdateScreensaver(mins, null, null, null, null, null, null, null, null, null) },
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = if (strings.isArabic) "مدة عرض كل خلفية:" else "Slide duration:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextSecondary
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf(10, 18, 30, 60)) { sec ->
+                                    val lbl = if (strings.isArabic) "$sec ثانية" else "${sec}s"
+                                    FilterChip(
+                                        selected = config.screensaverSlideSeconds == sec,
+                                        onClick = { onUpdateScreensaver(null, sec, null, null, null, null, null, null, null, null) },
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
+                                    )
+                                }
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "تقريب سينمائي بطيء (Ken Burns)" else "Slow Cinematic Motion (Ken Burns)",
+                                checked = config.screensaverKenBurns,
+                                onCheckedChange = { v -> onUpdateScreensaver(null, null, null, null, null, v, null, null, null, null) }
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "الساعة العملاقة والتاريخ الهجري والطقس" else "Giant Clock, Hijri Date & Weather",
+                                checked = config.screensaverShowClockWeather,
+                                onCheckedChange = { v -> onUpdateScreensaver(null, null, null, null, null, null, v, null, null, null) }
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "العد التنازلي للصلاة وتنبيه الأذان" else "Next Prayer Countdown & Adhan Alert",
+                                checked = config.screensaverShowPrayer,
+                                onCheckedChange = { v -> onUpdateScreensaver(null, null, null, null, null, null, null, v, null, null) }
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "شريط الأذكار والملاحظات من الهاتف" else "Rotating Azkar & Phone Notes",
+                                checked = config.screensaverShowAzkarNotes,
+                                onCheckedChange = { v -> onUpdateScreensaver(null, null, null, null, null, null, null, null, v, null) }
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "حماية الشاشة من الاحتراق (تحريك بطيء)" else "OLED Burn-In Protection Shift",
+                                checked = config.screensaverBurnInProtection,
+                                onCheckedChange = { v -> onUpdateScreensaver(null, null, null, null, null, null, null, null, null, v) }
+                            )
+                        }
+                    }
+                }
+
+                // 4. Quick RAM Boost Cleaner & Smart Sleep Timer
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_ram_sleep_card")) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(OfoqIcons.Storage, contentDescription = null, tint = AccentEmerald)
+                                Text(
+                                    text = if (strings.isArabic) "منظف الرام السريع ومؤقت النوم الذكي" else "RAM Boost Cleaner & Smart Sleep Timer",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                text = if (strings.isArabic) {
+                                    "الرام المتاح حالياً: ${telemetry.ramFreeMb} MB من ${telemetry.ramTotalMb} MB • أوقف تطبيقات الخلفية بضغطة واحدة لتسريع التلفاز."
+                                } else {
+                                    "Available RAM: ${telemetry.ramFreeMb} MB / ${telemetry.ramTotalMb} MB • Free background memory in one tap."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+                            val boostLabel = if (strings.isArabic) "⚡ تنظيف الرام وتسريع الشاشة الآن" else "⚡ Boost RAM Now"
+                            Button(
+                                onClick = onBoostRam,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = ObsidianBg),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusFrame(label = boostLabel, shape = RoundedCornerShape(24.dp))
+                                    .testTag("settings_boost_ram_btn")
+                            ) {
+                                Icon(OfoqIcons.Sparkle, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(boostLabel)
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (sleepTimerRemainingSec > 0) {
+                                    val minsLeft = (sleepTimerRemainingSec + 59) / 60
+                                    if (strings.isArabic) "🌙 مؤقت النوم نشط — المتبقي $minsLeft دقيقة (كتم الصوت + شاشة داكنة):"
+                                    else "🌙 Sleep Timer Active — $minsLeft min left:"
+                                } else {
+                                    if (strings.isArabic) "🌙 مؤقت النوم الذكي (كتم الصوت وتشغيل الشاشة الداكنة بعد):"
+                                    else "🌙 Smart Sleep Timer (mutes audio & launches dark screensaver):"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (sleepTimerRemainingSec > 0) AccentAmber else TextSecondary
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf(0, 15, 30, 45, 60, 90)) { mins ->
+                                    val lbl = if (mins == 0) (if (strings.isArabic) "إلغاء" else "Off")
+                                    else (if (strings.isArabic) "$mins د" else "${mins}m")
+                                    FilterChip(
+                                        selected = (mins == 0 && sleepTimerRemainingSec == 0),
+                                        onClick = { onSetSleepTimer(mins) },
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Parental PIN Lock (Kids Safety)
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_pin_card")) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(OfoqIcons.Lock, contentDescription = null, tint = AccentAmber)
+                                Text(
+                                    text = if (strings.isArabic) "قفل الأطفال وحماية الإعدادات (PIN)" else "Parental PIN Lock",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                text = if (strings.isArabic) {
+                                    "احمِ الإعدادات، النظام الصيني الأصلي، أو أي تطبيق محدد من صفحة التطبيقات برقم سري من 4 أرقام."
+                                } else {
+                                    "Protect Settings, Original TV OS, or any app (from the Apps screen) with a 4-digit PIN."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "تفعيل القفل بالرقم السري (الحالي: ${config.parentalPinCode})" else "Enable Parental PIN (Current: ${config.parentalPinCode})",
+                                checked = config.parentalPinEnabled,
+                                onCheckedChange = { onUpdateParentalPin(it, null, null, null) }
+                            )
+                            if (config.parentalPinEnabled) {
+                                TvSwitchRow(
+                                    label = if (strings.isArabic) "قفل صفحة إعدادات أفق TV بالرقم السري" else "Lock Ofoq TV Settings with PIN",
+                                    checked = config.lockSettingsWithPin,
+                                    onCheckedChange = { onUpdateParentalPin(null, null, it, null) }
+                                )
+                                TvSwitchRow(
+                                    label = if (strings.isArabic) "قفل العودة للنظام الأصلي للتلفاز بالرقم السري" else "Lock Switch to Original TV OS with PIN",
+                                    checked = config.lockOriginalOsWithPin,
+                                    onCheckedChange = { onUpdateParentalPin(null, null, null, it) }
+                                )
+                                val changePinLbl = if (strings.isArabic) "تغيير الرقم السري (4 أرقام)" else "Change 4-Digit PIN"
+                                OutlinedButton(
+                                    onClick = { showSetPinModal = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tvFocusFrame(label = changePinLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("change_pin_btn")
+                                ) {
+                                    Icon(OfoqIcons.Lock, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(changePinLbl)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 6. One-Tap Built-In VPN DNS Shield
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_vpn_card"), isHighlighted = isVpnConnected) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(
-                                        OfoqIcons.VpnShield,
-                                        contentDescription = null,
-                                        tint = if (isVpnConnected) AccentEmerald else MaterialTheme.colorScheme.primary
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(
+                                    OfoqIcons.VpnShield,
+                                    contentDescription = null,
+                                    tint = if (isVpnConnected) AccentEmerald else MaterialTheme.colorScheme.primary
+                                )
+                                Column {
+                                    Text(
+                                        text = if (strings.isArabic) "درع VPN السريع (ضغطة واحدة)" else "One-Tap VPN DNS Shield",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = Color.White
                                     )
-                                    Column {
-                                        Text(
-                                            text = if (strings.isArabic) "درع VPN السريع (ضغطة واحدة)" else "One-Tap VPN DNS Shield",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = if (isVpnConnected) {
-                                                if (strings.isArabic) "متصل عبر $vpnActiveDns • طلبات محمية: $vpnQueriesProtected"
-                                                else "Active via $vpnActiveDns • Protected queries: $vpnQueriesProtected"
-                                            } else {
-                                                if (strings.isArabic) "حماية فورية وتجاوز حجب DNS وحجب الإعلانات بدون حساب"
-                                                else "Instant privacy DNS & ad-block tunnel with zero account"
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isVpnConnected) AccentEmerald else TextSecondary
-                                        )
-                                    }
+                                    Text(
+                                        text = if (isVpnConnected) {
+                                            if (strings.isArabic) "متصل عبر $vpnActiveDns • طلبات محمية: $vpnQueriesProtected"
+                                            else "Active via $vpnActiveDns • Protected queries: $vpnQueriesProtected"
+                                        } else {
+                                            if (strings.isArabic) "حماية فورية وتجاوز حجب DNS وحجب الإعلانات بدون حساب"
+                                            else "Instant privacy DNS & ad-block tunnel with zero account"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (isVpnConnected) AccentEmerald else TextSecondary
+                                    )
                                 }
                             }
 
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(VpnDnsProfile.entries) { profile ->
+                                    val lbl = if (strings.isArabic) profile.labelAr else profile.labelEn
                                     FilterChip(
                                         selected = config.vpnDnsProfile == profile.key,
                                         onClick = { onSetVpnProfile(profile.key, customDnsInput) },
-                                        label = { Text(if (strings.isArabic) profile.labelAr else profile.labelEn) }
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
                                     )
                                 }
                             }
@@ -335,37 +718,48 @@ fun TvSettingsScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Button(onClick = { onSetVpnProfile(VpnDnsProfile.CUSTOM.key, customDnsInput) }) {
+                                    Button(
+                                        onClick = { onSetVpnProfile(VpnDnsProfile.CUSTOM.key, customDnsInput) },
+                                        modifier = Modifier.tvFocusFrame(label = if (strings.isArabic) "حفظ" else "Save", shape = RoundedCornerShape(24.dp))
+                                    ) {
                                         Text(if (strings.isArabic) "حفظ" else "Save")
                                     }
                                 }
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                val vpnLbl = if (isVpnConnected) (if (strings.isArabic) "إيقاف VPN" else "Disconnect VPN")
+                                else (if (strings.isArabic) "تشغيل VPN الآن" else "Connect VPN Now")
                                 Button(
                                     onClick = onToggleVpn,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (isVpnConnected) AccentEmerald else MaterialTheme.colorScheme.primary,
                                         contentColor = ObsidianBg
                                     ),
-                                    modifier = Modifier.weight(1f).testTag("settings_vpn_toggle_btn")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = vpnLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("settings_vpn_toggle_btn")
                                 ) {
                                     Icon(OfoqIcons.VpnShield, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        if (isVpnConnected) (if (strings.isArabic) "إيقاف VPN" else "Disconnect VPN")
-                                        else (if (strings.isArabic) "تشغيل VPN الآن" else "Connect VPN Now")
-                                    )
+                                    Text(vpnLbl)
                                 }
-                                OutlinedButton(onClick = onOpenVpnSettings, modifier = Modifier.weight(1f)) {
-                                    Text(if (strings.isArabic) "إعدادات VPN بالنظام" else "System VPN")
+                                val sysVpnLbl = if (strings.isArabic) "إعدادات VPN بالنظام" else "System VPN"
+                                OutlinedButton(
+                                    onClick = onOpenVpnSettings,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = sysVpnLbl, shape = RoundedCornerShape(24.dp))
+                                ) {
+                                    Text(sysVpnLbl)
                                 }
                             }
                         }
                     }
                 }
 
-                // 3. Safe Original Factory OS Fallback
+                // 7. Safe Original Factory OS Fallback
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_original_os_card")) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -385,7 +779,10 @@ fun TvSettingsScreen(
                                 Button(
                                     onClick = onReturnOriginalOs,
                                     colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = ObsidianBg),
-                                    modifier = Modifier.weight(1f).testTag("return_original_os_btn")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = strings.switchToOriginalOs, shape = RoundedCornerShape(24.dp))
+                                        .testTag("return_original_os_btn")
                                 ) {
                                     Icon(OfoqIcons.Swap, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
@@ -393,7 +790,10 @@ fun TvSettingsScreen(
                                 }
                                 OutlinedButton(
                                     onClick = onOpenHomeChooser,
-                                    modifier = Modifier.weight(1f).testTag("set_default_launcher_btn")
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = strings.setAsDefaultLauncher, shape = RoundedCornerShape(24.dp))
+                                        .testTag("set_default_launcher_btn")
                                 ) {
                                     Icon(OfoqIcons.Home, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
@@ -404,7 +804,7 @@ fun TvSettingsScreen(
                     }
                 }
 
-                // 4. Network & Offline Phone Pairing Card
+                // 8. Network & Offline Phone Pairing Card
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -431,17 +831,26 @@ fun TvSettingsScreen(
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item {
-                                    OutlinedButton(onClick = { onOpenSystemSettings(Settings.ACTION_WIFI_SETTINGS) }) {
+                                    OutlinedButton(
+                                        onClick = { onOpenSystemSettings(Settings.ACTION_WIFI_SETTINGS) },
+                                        modifier = Modifier.tvFocusFrame(label = strings.openAndroidWifi, shape = RoundedCornerShape(24.dp))
+                                    ) {
                                         Text(strings.openAndroidWifi)
                                     }
                                 }
                                 item {
-                                    OutlinedButton(onClick = { onOpenSystemSettings(Settings.ACTION_BLUETOOTH_SETTINGS) }) {
+                                    OutlinedButton(
+                                        onClick = { onOpenSystemSettings(Settings.ACTION_BLUETOOTH_SETTINGS) },
+                                        modifier = Modifier.tvFocusFrame(label = strings.openAndroidBluetooth, shape = RoundedCornerShape(24.dp))
+                                    ) {
                                         Text(strings.openAndroidBluetooth)
                                     }
                                 }
                                 item {
-                                    OutlinedButton(onClick = { onOpenSystemSettings(Settings.ACTION_SETTINGS) }) {
+                                    OutlinedButton(
+                                        onClick = { onOpenSystemSettings(Settings.ACTION_SETTINGS) },
+                                        modifier = Modifier.tvFocusFrame(label = strings.openAndroidSettings, shape = RoundedCornerShape(24.dp))
+                                    ) {
                                         Text(strings.openAndroidSettings)
                                     }
                                 }
@@ -450,148 +859,7 @@ fun TvSettingsScreen(
                     }
                 }
 
-                // 4.5 Cinematic Screensaver & System DreamService Card
-                item {
-                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_screensaver_card"), isHighlighted = true) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(OfoqIcons.Crescent, contentDescription = null, tint = AccentAmber)
-                                Text(
-                                    text = if (strings.isArabic) "شاشة التوقف السينمائية (Screensaver)" else "Cinematic Screensaver & Dream",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = Color.White
-                                )
-                            }
-                            Text(
-                                text = if (strings.isArabic) {
-                                    "تعمل تلقائياً عند ترك التلفاز بخلفيات فنية وصورك من الهاتف مع حركة تقريب بطيئة مثل Apple TV وحماية من احتراق الشاشة."
-                                } else {
-                                    "Auto-launches when TV is idle with Apple TV-style Ken Burns motion, scenic backdrops + phone photos, and OLED burn-in shift."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
-                            )
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = onPreviewScreensaver,
-                                    modifier = Modifier.weight(1f).testTag("preview_screensaver_btn")
-                                ) {
-                                    Icon(OfoqIcons.Play, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (strings.isArabic) "معاينة الآن" else "Preview Now", maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenDreamSettings,
-                                    modifier = Modifier.weight(1f).testTag("open_dream_settings_btn")
-                                ) {
-                                    Icon(OfoqIcons.Settings, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (strings.isArabic) "شاشة توقف النظام" else "System Dream", maxLines = 1)
-                                }
-                            }
-
-                            Text(
-                                text = if (strings.isArabic) "بدء التشغيل التلقائي بعد خمول:" else "Auto-start after idle timeout:",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = TextSecondary
-                            )
-                            val timeouts = listOf(0, 1, 2, 3, 5, 10, 15)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(timeouts) { mins ->
-                                    FilterChip(
-                                        selected = config.screensaverTimeoutMinutes == mins,
-                                        onClick = { onUpdateScreensaver(mins, null, null, null, null, null, null, null) },
-                                        label = {
-                                            Text(
-                                                if (mins == 0) {
-                                                    if (strings.isArabic) "إيقاف" else "Off"
-                                                } else {
-                                                    if (strings.isArabic) "$mins د" else "${mins}m"
-                                                }
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-
-                            Text(
-                                text = if (strings.isArabic) "مدة عرض كل خلفية:" else "Slide duration:",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = TextSecondary
-                            )
-                            val durations = listOf(10, 18, 30, 60)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(durations) { sec ->
-                                    FilterChip(
-                                        selected = config.screensaverSlideSeconds == sec,
-                                        onClick = { onUpdateScreensaver(null, sec, null, null, null, null, null, null) },
-                                        label = { Text(if (strings.isArabic) "$sec ثانية" else "${sec}s") }
-                                    )
-                                }
-                            }
-
-                            Text(
-                                text = if (strings.isArabic) "مصدر الخلفيات:" else "Backdrop source:",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = TextSecondary
-                            )
-                            val sources = listOf(
-                                Triple("MIXED", "الكل (خلفيات + صور الهاتف)", "Mixed (Art + Phone Photos)"),
-                                Triple("SCENIC", "خلفيات أفق الفنية فقط", "Scenic Art Only"),
-                                Triple("PHOTOS", "صور الهاتف فقط", "Phone Photos Only")
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(sources) { (key, ar, en) ->
-                                    FilterChip(
-                                        selected = config.screensaverSource == key,
-                                        onClick = { onUpdateScreensaver(null, null, key, null, null, null, null, null) },
-                                        label = { Text(if (strings.isArabic) ar else en) }
-                                    )
-                                }
-                            }
-
-                            // Feature overlay switches
-                            val switches = listOf(
-                                Triple(
-                                    if (strings.isArabic) "تقريب سينمائي بطيء (Apple TV Ken Burns)" else "Slow Cinematic Motion (Ken Burns)",
-                                    config.screensaverKenBurns
-                                ) { v: Boolean -> onUpdateScreensaver(null, null, null, v, null, null, null, null) },
-                                Triple(
-                                    if (strings.isArabic) "الساعة العملاقة والتاريخ الهجري والطقس" else "Giant Clock, Hijri Date & Weather",
-                                    config.screensaverShowClockWeather
-                                ) { v: Boolean -> onUpdateScreensaver(null, null, null, null, v, null, null, null) },
-                                Triple(
-                                    if (strings.isArabic) "العد التنازلي للصلاة وتنبيه الأذان" else "Next Prayer Countdown & Adhan Alert",
-                                    config.screensaverShowPrayer
-                                ) { v: Boolean -> onUpdateScreensaver(null, null, null, null, null, v, null, null) },
-                                Triple(
-                                    if (strings.isArabic) "شريط الأذكار والملاحظات من الهاتف" else "Rotating Azkar & Phone Notes",
-                                    config.screensaverShowAzkarNotes
-                                ) { v: Boolean -> onUpdateScreensaver(null, null, null, null, null, null, v, null) },
-                                Triple(
-                                    if (strings.isArabic) "حماية الشاشة من الاحتراق (تحريك بطيء)" else "OLED Burn-In Protection Shift",
-                                    config.screensaverBurnInProtection
-                                ) { v: Boolean -> onUpdateScreensaver(null, null, null, null, null, null, null, v) }
-                            )
-                            switches.forEach { (label, checked, onChange) ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(label, style = MaterialTheme.typography.bodyLarge, color = Color.White, modifier = Modifier.weight(1f))
-                                    Switch(checked = checked, onCheckedChange = onChange)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. Display, Wallpapers, Accent & Sound
+                // 9. Display, Wallpapers, Accent & Sound
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -607,40 +875,42 @@ fun TvSettingsScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(wallpapers) { (key, ar, en) ->
                                     val selected = config.wallpaperKey == key
+                                    val wpLabel = if (strings.isArabic) ar else en
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
                                             .width(126.dp)
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .tvFocusFrame(label = wpLabel, shape = RoundedCornerShape(14.dp), onClick = { onSetWallpaper(key) })
                                             .border(
                                                 width = if (selected) 2.dp else 1.dp,
                                                 color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.15f),
                                                 shape = RoundedCornerShape(14.dp)
                                             )
-                                            .clickable { onSetWallpaper(key) }
                                             .padding(6.dp)
                                     ) {
                                         Image(
                                             painter = painterResource(id = wallpaperDrawableForKey(key)),
-                                            contentDescription = if (strings.isArabic) ar else en,
+                                            contentDescription = wpLabel,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(10.dp))
                                         )
                                         Spacer(Modifier.height(4.dp))
-                                        Text(text = if (strings.isArabic) ar else en, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                        Text(text = wpLabel, style = MaterialTheme.typography.labelMedium, color = Color.White)
                                     }
                                 }
                             }
 
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(OfoqAccent.entries) { accent ->
+                                    val lbl = if (strings.isArabic) accent.labelAr else accent.labelEn
                                     FilterChip(
                                         selected = config.accentKey == accent.key,
                                         onClick = { onSetAccent(accent.key) },
-                                        label = { Text(if (strings.isArabic) accent.labelAr else accent.labelEn) },
+                                        label = { Text(lbl) },
                                         leadingIcon = {
                                             Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(accent.primary))
-                                        }
+                                        },
+                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
                                     )
                                 }
                             }
@@ -660,26 +930,23 @@ fun TvSettingsScreen(
                     }
                 }
 
-                // 6. Widgets Visibility Toggle
+                // 10. Widgets Visibility Toggle
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(strings.widgetsVisibility, style = MaterialTheme.typography.titleLarge, color = Color.White)
                             widgets.sortedBy { it.sortOrder }.forEach { widget ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(text = widgetDisplayName(widget.widgetId, strings), style = MaterialTheme.typography.bodyLarge, color = Color.White)
-                                    Switch(checked = widget.enabled, onCheckedChange = { onToggleWidget(widget.widgetId, it) })
-                                }
+                                TvSwitchRow(
+                                    label = widgetDisplayName(widget.widgetId, strings),
+                                    checked = widget.enabled,
+                                    onCheckedChange = { onToggleWidget(widget.widgetId, it) }
+                                )
                             }
                         }
                     }
                 }
 
-                // 7. Language, Prayer City, Method & Hijri Offset
+                // 11. Language, Prayer City, Method & Hijri Offset
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -696,32 +963,40 @@ fun TvSettingsScreen(
                                     selected = config.languageCode == "ar",
                                     onClick = { onSetLanguage("ar") },
                                     label = { Text("العربية (RTL)") },
-                                    modifier = Modifier.testTag("lang_ar_chip")
+                                    modifier = Modifier
+                                        .tvFocusFrame(label = "العربية", shape = RoundedCornerShape(10.dp))
+                                        .testTag("lang_ar_chip")
                                 )
                                 FilterChip(
                                     selected = config.languageCode == "en",
                                     onClick = { onSetLanguage("en") },
                                     label = { Text("English (LTR)") },
-                                    modifier = Modifier.testTag("lang_en_chip")
+                                    modifier = Modifier
+                                        .tvFocusFrame(label = "English", shape = RoundedCornerShape(10.dp))
+                                        .testTag("lang_en_chip")
                                 )
                             }
 
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(PrayerTimeEngine.cities) { city ->
+                                    val lbl = if (strings.isArabic) city.nameAr else city.nameEn
                                     FilterChip(
                                         selected = !config.useCustomGpsLocation && config.cityKey == city.key,
                                         onClick = { onSetCity(city.key) },
-                                        label = { Text(if (strings.isArabic) city.nameAr else city.nameEn) }
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
                                     )
                                 }
                             }
 
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(CalcMethod.entries) { method ->
+                                    val lbl = if (strings.isArabic) method.labelAr else method.labelEn
                                     FilterChip(
                                         selected = config.calculationMethod == method.key,
                                         onClick = { onSetCalcMethod(method.key) },
-                                        label = { Text(if (strings.isArabic) method.labelAr else method.labelEn) }
+                                        label = { Text(lbl) },
+                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
                                     )
                                 }
                             }
@@ -734,16 +1009,21 @@ fun TvSettingsScreen(
                                 Text("${strings.hijriOffset}: ${config.hijriOffsetDays}", style = MaterialTheme.typography.bodyLarge, color = Color.White)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     (-2..2).forEach { offset ->
+                                        val lbl = if (offset > 0) "+$offset" else "$offset"
                                         FilterChip(
                                             selected = config.hijriOffsetDays == offset,
                                             onClick = { onSetHijriOffset(offset) },
-                                            label = { Text(if (offset > 0) "+$offset" else "$offset") }
+                                            label = { Text(lbl) },
+                                            modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
                                         )
                                     }
                                 }
                             }
 
-                            OutlinedButton(onClick = { onOpenSystemSettings(Settings.ACTION_DATE_SETTINGS) }) {
+                            OutlinedButton(
+                                onClick = { onOpenSystemSettings(Settings.ACTION_DATE_SETTINGS) },
+                                modifier = Modifier.tvFocusFrame(label = strings.openAndroidDate, shape = RoundedCornerShape(24.dp))
+                            ) {
                                 Icon(OfoqIcons.Calendar, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text(strings.openAndroidDate)
@@ -752,6 +1032,20 @@ fun TvSettingsScreen(
                     }
                 }
             }
+        }
+
+        // Set New Parental PIN Dialog
+        if (showSetPinModal) {
+            TvPinLockDialog(
+                title = if (strings.isArabic) "تعيين رقم سري جديد" else "Set New 4-Digit PIN",
+                subtitle = if (strings.isArabic) "أدخل 4 أرقام جديدة لحماية الإعدادات والتطبيقات" else "Enter 4 new digits to protect Settings & apps",
+                expectedPin = null,
+                onPinConfirmed = { newPin ->
+                    onUpdateParentalPin(true, newPin, null, null)
+                    showSetPinModal = false
+                },
+                onDismiss = { showSetPinModal = false }
+            )
         }
     }
 
@@ -792,9 +1086,9 @@ fun TvSettingsScreen(
                 ) {
                     Text(
                         text = if (strings.isArabic) {
-                            "اكبس الآن أي زر على ريموت التلفاز (مثل Menu أو Info أو أحد الأزرار الملونة). سيتم إلغاء وظيفته الأصلية وتعيينه فوراً."
+                            "اكبس الآن أي زر على ريموت التلفاز (مثل Menu أو Info أو أحد الأزرار الملونة). سيتم تعيينه فوراً وحفظه لتشغيل الماوس في كل مكان."
                         } else {
-                            "Press any hardware key on your TV remote now (e.g. Menu, Info, Color key). Its original action will be replaced."
+                            "Press any hardware key on your TV remote now (e.g. Menu, Info, Color key). It will be saved immediately."
                         },
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -809,6 +1103,29 @@ fun TvSettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun TvSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocusFrame(
+                label = label,
+                shape = RoundedCornerShape(14.dp),
+                onClick = { onCheckedChange(!checked) }
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = Color.White, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

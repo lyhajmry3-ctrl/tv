@@ -42,10 +42,13 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,6 +72,7 @@ import com.example.domain.PrayerTimeEngine
 import com.example.ui.components.CinematicWallpaperBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.OfoqIcons
+import com.example.ui.components.tvFocusFrame
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
@@ -100,6 +104,7 @@ fun TvHomeScreen(
     isMouseActive: Boolean,
     isVpnConnected: Boolean,
     vpnActiveDns: String,
+    sleepTimerRemainingSec: Int,
     onNavigateScreen: (TvScreen) -> Unit,
     onSwitchAppMode: (AppMode) -> Unit,
     onLaunchApp: (String) -> Unit,
@@ -108,6 +113,8 @@ fun TvHomeScreen(
     onToggleAmbient: (Boolean) -> Unit,
     onToggleMouse: () -> Unit,
     onToggleVpn: () -> Unit,
+    onBoostRam: () -> Unit,
+    onCycleSleepTimer: () -> Unit,
     onDeleteNote: (Long) -> Unit,
     onOpenSystemSettings: (String) -> Unit,
     onReturnOriginalOs: () -> Unit,
@@ -116,6 +123,10 @@ fun TvHomeScreen(
     onDismissIncomingPreview: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
     val enabledWidgets = remember(widgets) {
         widgets.filter { it.enabled }.sortedBy { it.sortOrder }.map { it.widgetId }
     }
@@ -149,10 +160,14 @@ fun TvHomeScreen(
                 currentScreen = TvScreen.HOME,
                 isMouseActive = isMouseActive,
                 isVpnConnected = isVpnConnected,
+                sleepTimerRemainingSec = sleepTimerRemainingSec,
+                initialFocusRequester = initialFocus,
                 onNavigateScreen = onNavigateScreen,
                 onToggleAmbient = { onToggleAmbient(!config.isAmbientMode) },
                 onToggleMouse = onToggleMouse,
                 onToggleVpn = onToggleVpn,
+                onBoostRam = onBoostRam,
+                onCycleSleepTimer = onCycleSleepTimer,
                 onSwitchToPhone = { onSwitchAppMode(AppMode.PHONE) }
             )
 
@@ -183,7 +198,7 @@ fun TvHomeScreen(
 
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp),
+                    contentPadding = PaddingValues(bottom = 72.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     if (isWide) {
@@ -210,6 +225,7 @@ fun TvHomeScreen(
                                             isMouseActive = isMouseActive,
                                             isVpnConnected = isVpnConnected,
                                             vpnActiveDns = vpnActiveDns,
+                                            sleepTimerRemainingSec = sleepTimerRemainingSec,
                                             onLaunchApp = onLaunchApp,
                                             onOpenAllApps = { onNavigateScreen(TvScreen.APPS) },
                                             onOpenWebHub = { onNavigateScreen(TvScreen.WEB_HUB) },
@@ -219,6 +235,8 @@ fun TvHomeScreen(
                                             onToggleMute = onToggleMute,
                                             onToggleMouse = onToggleMouse,
                                             onToggleVpn = onToggleVpn,
+                                            onBoostRam = onBoostRam,
+                                            onCycleSleepTimer = onCycleSleepTimer,
                                             onDeleteNote = onDeleteNote,
                                             onOpenSystemSettings = onOpenSystemSettings,
                                             onReturnOriginalOs = onReturnOriginalOs
@@ -243,6 +261,7 @@ fun TvHomeScreen(
                                 isMouseActive = isMouseActive,
                                 isVpnConnected = isVpnConnected,
                                 vpnActiveDns = vpnActiveDns,
+                                sleepTimerRemainingSec = sleepTimerRemainingSec,
                                 onLaunchApp = onLaunchApp,
                                 onOpenAllApps = { onNavigateScreen(TvScreen.APPS) },
                                 onOpenWebHub = { onNavigateScreen(TvScreen.WEB_HUB) },
@@ -252,6 +271,8 @@ fun TvHomeScreen(
                                 onToggleMute = onToggleMute,
                                 onToggleMouse = onToggleMouse,
                                 onToggleVpn = onToggleVpn,
+                                onBoostRam = onBoostRam,
+                                onCycleSleepTimer = onCycleSleepTimer,
                                 onDeleteNote = onDeleteNote,
                                 onOpenSystemSettings = onOpenSystemSettings,
                                 onReturnOriginalOs = onReturnOriginalOs
@@ -350,10 +371,14 @@ fun TvTopNavigationBar(
     currentScreen: TvScreen,
     isMouseActive: Boolean,
     isVpnConnected: Boolean,
+    sleepTimerRemainingSec: Int,
+    initialFocusRequester: FocusRequester,
     onNavigateScreen: (TvScreen) -> Unit,
     onToggleAmbient: () -> Unit,
     onToggleMouse: () -> Unit,
     onToggleVpn: () -> Unit,
+    onBoostRam: () -> Unit,
+    onCycleSleepTimer: () -> Unit,
     onSwitchToPhone: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -386,7 +411,7 @@ fun TvTopNavigationBar(
                 Column {
                     Text(text = strings.appName, style = MaterialTheme.typography.titleLarge, color = Color.White)
                     Text(
-                        text = "${config.activeSceneName} • ${telemetry.localIp}",
+                        text = "${config.activeSceneName} • ${telemetry.localIp} • RAM ${telemetry.ramFreeMb} MB",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary,
                         maxLines = 1,
@@ -395,27 +420,52 @@ fun TvTopNavigationBar(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .testTag("switch_to_phone_mode_button")
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onSwitchToPhone)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (sleepTimerRemainingSec > 0) {
+                    val m = (sleepTimerRemainingSec + 59) / 60
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = AccentAmber.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.7f)),
+                        modifier = Modifier.tvFocusFrame(
+                            label = if (strings.isArabic) "مؤقت النوم ($m د)" else "Sleep (${m}m)",
+                            shape = RoundedCornerShape(50),
+                            onClick = onCycleSleepTimer
+                        )
+                    ) {
+                        Text(
+                            text = if (strings.isArabic) "🌙 $m د" else "🌙 ${m}m",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AccentAmber,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .testTag("switch_to_phone_mode_button")
+                        .tvFocusFrame(label = strings.phoneMode, shape = RoundedCornerShape(50), onClick = onSwitchToPhone)
                 ) {
-                    Icon(OfoqIcons.Smartphone, contentDescription = strings.phoneMode, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    Text(text = strings.phoneMode, style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(OfoqIcons.Smartphone, contentDescription = strings.phoneMode, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(text = strings.phoneMode, style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    }
                 }
             }
         }
 
-        // Scrollable Cinema Navigation Pills including Web Apps Hub, 1-Tap VPN & Virtual Mouse
+        // Scrollable Cinema Navigation Pills with unmistakable 10-foot TV focus frames
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -426,6 +476,7 @@ fun TvTopNavigationBar(
                     icon = OfoqIcons.Home,
                     selected = currentScreen == TvScreen.HOME,
                     testTag = "tv_nav_home",
+                    extraModifier = Modifier.focusRequester(initialFocusRequester),
                     onClick = { onNavigateScreen(TvScreen.HOME) }
                 )
             }
@@ -477,6 +528,15 @@ fun TvTopNavigationBar(
             }
             item {
                 TvNavPill(
+                    label = if (strings.isArabic) "تسريع الرام" else "Boost RAM",
+                    icon = OfoqIcons.Sparkle,
+                    selected = false,
+                    testTag = "tv_nav_boost_ram",
+                    onClick = onBoostRam
+                )
+            }
+            item {
+                TvNavPill(
                     label = strings.settings,
                     icon = OfoqIcons.Settings,
                     selected = currentScreen == TvScreen.SETTINGS,
@@ -504,14 +564,14 @@ private fun TvNavPill(
     selected: Boolean,
     accentOverride: Color? = null,
     testTag: String,
+    extraModifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val activeBg = accentOverride ?: MaterialTheme.colorScheme.primary
     Surface(
-        modifier = Modifier
+        modifier = extraModifier
             .testTag(testTag)
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick),
+            .tvFocusFrame(label = label, shape = RoundedCornerShape(50), onClick = onClick),
         shape = RoundedCornerShape(50),
         color = if (selected) activeBg else Color.White.copy(alpha = 0.09f),
         border = BorderStroke(1.dp, if (selected) activeBg else Color.White.copy(alpha = 0.14f))
@@ -550,6 +610,7 @@ private fun TvWidgetRenderer(
     isMouseActive: Boolean,
     isVpnConnected: Boolean,
     vpnActiveDns: String,
+    sleepTimerRemainingSec: Int,
     onLaunchApp: (String) -> Unit,
     onOpenAllApps: () -> Unit,
     onOpenWebHub: () -> Unit,
@@ -559,6 +620,8 @@ private fun TvWidgetRenderer(
     onToggleMute: () -> Unit,
     onToggleMouse: () -> Unit,
     onToggleVpn: () -> Unit,
+    onBoostRam: () -> Unit,
+    onCycleSleepTimer: () -> Unit,
     onDeleteNote: (Long) -> Unit,
     onOpenSystemSettings: (String) -> Unit,
     onReturnOriginalOs: () -> Unit
@@ -595,10 +658,13 @@ private fun TvWidgetRenderer(
             isMouseActive = isMouseActive,
             isVpnConnected = isVpnConnected,
             vpnActiveDns = vpnActiveDns,
+            sleepTimerRemainingSec = sleepTimerRemainingSec,
             onSetVolume = onSetVolume,
             onToggleMute = onToggleMute,
             onToggleMouse = onToggleMouse,
             onToggleVpn = onToggleVpn,
+            onBoostRam = onBoostRam,
+            onCycleSleepTimer = onCycleSleepTimer,
             onOpenSystemSettings = onOpenSystemSettings,
             onReturnOriginalOs = onReturnOriginalOs
         )
@@ -796,10 +862,18 @@ private fun FavoriteAppsWidgetCard(
                     Text(text = strings.favoriteApps, style = MaterialTheme.typography.titleLarge, color = Color.White)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = onOpenWebHub) {
+                    OutlinedButton(
+                        onClick = onOpenWebHub,
+                        modifier = Modifier.tvFocusFrame(label = if (strings.isArabic) "تطبيقات الويب" else "Web Apps", shape = RoundedCornerShape(24.dp))
+                    ) {
                         Text(if (strings.isArabic) "ويب" else "Web")
                     }
-                    OutlinedButton(onClick = onOpenAllApps, modifier = Modifier.testTag("open_all_apps_btn")) {
+                    OutlinedButton(
+                        onClick = onOpenAllApps,
+                        modifier = Modifier
+                            .tvFocusFrame(label = strings.allApps, shape = RoundedCornerShape(24.dp))
+                            .testTag("open_all_apps_btn")
+                    ) {
                         Text(strings.allApps)
                     }
                 }
@@ -813,10 +887,13 @@ private fun FavoriteAppsWidgetCard(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(84.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .clickable { onLaunchApp(app.packageName) }
+                                .width(88.dp)
+                                .tvFocusFrame(
+                                    label = app.label,
+                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = { onLaunchApp(app.packageName) }
+                                )
+                                .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
                                 .padding(10.dp)
                         ) {
                             if (app.iconBitmap != null) {
@@ -923,10 +1000,13 @@ private fun DeviceStatusWidgetCard(
     isMouseActive: Boolean,
     isVpnConnected: Boolean,
     vpnActiveDns: String,
+    sleepTimerRemainingSec: Int,
     onSetVolume: (Int) -> Unit,
     onToggleMute: () -> Unit,
     onToggleMouse: () -> Unit,
     onToggleVpn: () -> Unit,
+    onBoostRam: () -> Unit,
+    onCycleSleepTimer: () -> Unit,
     onOpenSystemSettings: (String) -> Unit,
     onReturnOriginalOs: () -> Unit
 ) {
@@ -1007,8 +1087,32 @@ private fun DeviceStatusWidgetCard(
                 )
             }
 
-            // Quick Action Tiles: 1-Tap VPN, Virtual Mouse, Wi-Fi, Original OS
+            // Quick Action Tiles: RAM Boost, Sleep Timer, 1-Tap VPN, Virtual Mouse, Wi-Fi, Original OS
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    QuickSettingChip(
+                        label = if (strings.isArabic) "⚡ تسريع الرام (${telemetry.ramFreeMb} MB)" else "⚡ Boost RAM (${telemetry.ramFreeMb} MB)",
+                        icon = OfoqIcons.Sparkle,
+                        highlighted = true,
+                        highlightColor = AccentEmerald,
+                        onClick = onBoostRam
+                    )
+                }
+                item {
+                    val sleepLabel = if (sleepTimerRemainingSec > 0) {
+                        val m = (sleepTimerRemainingSec + 59) / 60
+                        if (strings.isArabic) "🌙 نوم ($m د)" else "🌙 Sleep (${m}m)"
+                    } else {
+                        if (strings.isArabic) "🌙 مؤقت النوم" else "🌙 Sleep Timer"
+                    }
+                    QuickSettingChip(
+                        label = sleepLabel,
+                        icon = OfoqIcons.Crescent,
+                        highlighted = sleepTimerRemainingSec > 0,
+                        highlightColor = AccentAmber,
+                        onClick = onCycleSleepTimer
+                    )
+                }
                 item {
                     QuickSettingChip(
                         label = if (isVpnConnected) "VPN ($vpnActiveDns)" else "VPN Shield",
@@ -1057,7 +1161,7 @@ private fun QuickSettingChip(
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        modifier = Modifier.tvFocusFrame(label = label, shape = RoundedCornerShape(14.dp), onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (highlighted) highlightColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, if (highlighted) highlightColor.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f))

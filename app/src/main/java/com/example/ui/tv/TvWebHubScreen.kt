@@ -6,8 +6,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,16 +15,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -37,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +51,7 @@ import com.example.data.local.TvDashboardConfig
 import com.example.ui.components.CinematicWallpaperBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.OfoqIcons
+import com.example.ui.components.tvFocusFrame
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
@@ -80,6 +79,11 @@ fun TvWebHubScreen(
     var activeUrl by remember { mutableStateOf<String?>(null) }
     var customUrlInput by remember { mutableStateOf("https://m.youtube.com") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val initialFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
 
     BackHandler {
         val wv = webViewRef
@@ -134,7 +138,10 @@ fun TvWebHubScreen(
                     onClick = {
                         if (activeUrl != null) activeUrl = null else onBack()
                     },
-                    modifier = Modifier.testTag("web_hub_back_btn")
+                    modifier = Modifier
+                        .focusRequester(initialFocus)
+                        .tvFocusFrame(label = strings.back, shape = CircleShape)
+                        .testTag("web_hub_back_btn")
                 ) {
                     Icon(OfoqIcons.ArrowBack, contentDescription = strings.back, tint = Color.White)
                 }
@@ -146,12 +153,12 @@ fun TvWebHubScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                val mouseLabel = if (strings.isArabic) "الماوس" else "Mouse"
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (isMouseActive) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.1f),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable(onClick = onToggleMouse)
+                        .tvFocusFrame(label = mouseLabel, shape = RoundedCornerShape(50), onClick = onToggleMouse)
                         .testTag("web_hub_mouse_toggle")
                 ) {
                     Row(
@@ -166,7 +173,7 @@ fun TvWebHubScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (strings.isArabic) "الماوس" else "Mouse",
+                            text = mouseLabel,
                             style = MaterialTheme.typography.labelLarge,
                             color = if (isMouseActive) Color.Black else Color.White
                         )
@@ -175,7 +182,6 @@ fun TvWebHubScreen(
             }
 
             if (activeUrl != null) {
-                // Embedded TV Web App Browser (Works without Google Play Services!)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -188,14 +194,20 @@ fun TvWebHubScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     )
-                    Button(onClick = {
-                        val target = if (customUrlInput.startsWith("http")) customUrlInput else "https://$customUrlInput"
-                        activeUrl = target
-                        webViewRef?.loadUrl(target)
-                    }) {
+                    Button(
+                        onClick = {
+                            val target = if (customUrlInput.startsWith("http")) customUrlInput else "https://$customUrlInput"
+                            activeUrl = target
+                            webViewRef?.loadUrl(target)
+                        },
+                        modifier = Modifier.tvFocusFrame(label = if (strings.isArabic) "فتح" else "Go", shape = RoundedCornerShape(24.dp))
+                    ) {
                         Text(if (strings.isArabic) "فتح" else "Go")
                     }
-                    IconButton(onClick = { webViewRef?.reload() }) {
+                    IconButton(
+                        onClick = { webViewRef?.reload() },
+                        modifier = Modifier.tvFocusFrame(label = if (strings.isArabic) "تحديث" else "Reload", shape = CircleShape)
+                    ) {
                         Icon(OfoqIcons.Refresh, contentDescription = "Reload", tint = Color.White)
                     }
                 }
@@ -218,12 +230,13 @@ fun TvWebHubScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .padding(bottom = 48.dp)
                         .clip(RoundedCornerShape(16.dp))
                 )
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 68.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     item {
@@ -255,10 +268,13 @@ fun TvWebHubScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Button(onClick = {
-                                        val target = if (customUrlInput.startsWith("http")) customUrlInput else "https://$customUrlInput"
-                                        activeUrl = target
-                                    }) {
+                                    Button(
+                                        onClick = {
+                                            val target = if (customUrlInput.startsWith("http")) customUrlInput else "https://$customUrlInput"
+                                            activeUrl = target
+                                        },
+                                        modifier = Modifier.tvFocusFrame(label = if (strings.isArabic) "تصفح" else "Open", shape = RoundedCornerShape(24.dp))
+                                    ) {
                                         Icon(OfoqIcons.Globe, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(if (strings.isArabic) "تصفح" else "Open")
@@ -281,10 +297,12 @@ fun TvWebHubScreen(
                             tvWebApps.chunked(2).forEach { pair ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                     pair.forEach { entry ->
+                                        val title = if (strings.isArabic) entry.titleAr else entry.titleEn
                                         GlassCard(
                                             modifier = Modifier.weight(1f),
                                             cornerRadius = 18.dp,
                                             contentPadding = 14.dp,
+                                            focusLabel = title,
                                             onClick = {
                                                 customUrlInput = entry.url
                                                 activeUrl = entry.url
@@ -293,7 +311,7 @@ fun TvWebHubScreen(
                                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Icon(OfoqIcons.Globe, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                                 Text(
-                                                    text = if (strings.isArabic) entry.titleAr else entry.titleEn,
+                                                    text = title,
                                                     style = MaterialTheme.typography.titleMedium,
                                                     color = Color.White,
                                                     maxLines = 1,
@@ -326,10 +344,12 @@ fun TvWebHubScreen(
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             altStores.forEach { store ->
+                                val title = if (strings.isArabic) store.titleAr else store.titleEn
                                 GlassCard(
                                     modifier = Modifier.fillMaxWidth(),
                                     cornerRadius = 18.dp,
                                     contentPadding = 14.dp,
+                                    focusLabel = title,
                                     onClick = { onOpenExternalUrl(store.url) }
                                 ) {
                                     Row(
@@ -339,7 +359,7 @@ fun TvWebHubScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = if (strings.isArabic) store.titleAr else store.titleEn,
+                                                text = title,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = Color.White
                                             )
@@ -349,7 +369,13 @@ fun TvWebHubScreen(
                                                 color = TextSecondary
                                             )
                                         }
-                                        OutlinedButton(onClick = { onOpenExternalUrl(store.url) }) {
+                                        OutlinedButton(
+                                            onClick = { onOpenExternalUrl(store.url) },
+                                            modifier = Modifier.tvFocusFrame(
+                                                label = if (strings.isArabic) "زيارة $title" else "Visit $title",
+                                                shape = RoundedCornerShape(24.dp)
+                                            )
+                                        ) {
                                             Text(if (strings.isArabic) "زيارة" else "Visit")
                                         }
                                     }

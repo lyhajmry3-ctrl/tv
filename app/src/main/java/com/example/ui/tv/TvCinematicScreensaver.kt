@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +30,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -58,12 +58,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -72,12 +75,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.R
+import coil.request.ImageRequest
 import com.example.data.local.CustomNoteEntity
 import com.example.data.local.SharedMediaEntity
 import com.example.data.local.TvDashboardConfig
+import com.example.domain.CatalogSlide
+import com.example.domain.OfoqScreensaverImageLoader
 import com.example.domain.PrayerSchedule
 import com.example.domain.PrayerTimeEngine
+import com.example.domain.ScreensaverCatalog
 import com.example.ui.components.OfoqIcons
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentAmber
@@ -86,65 +92,13 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-
-private sealed class ScreensaverSlide(
-    val id: String,
-    val titleAr: String,
-    val titleEn: String,
-    val isPhonePhoto: Boolean
-) {
-    class Scenic(
-        id: String,
-        val drawableRes: Int,
-        titleAr: String,
-        titleEn: String
-    ) : ScreensaverSlide(id, titleAr, titleEn, isPhonePhoto = false)
-
-    class PhonePhoto(
-        id: String,
-        val file: File,
-        titleAr: String,
-        titleEn: String
-    ) : ScreensaverSlide(id, titleAr, titleEn, isPhonePhoto = true)
-}
-
-private val builtinScenicSlides = listOf(
-    ScreensaverSlide.Scenic(
-        id = "arch",
-        drawableRes = R.drawable.img_screensaver_arch,
-        titleAr = "فناء المعمار الأندلسي",
-        titleEn = "Andalusian Courtyard Twilight"
-    ),
-    ScreensaverSlide.Scenic(
-        id = "ocean",
-        drawableRes = R.drawable.img_screensaver_ocean,
-        titleAr = "شاطئ القمر الهادئ",
-        titleEn = "Moonlit Coastal Serenity"
-    ),
-    ScreensaverSlide.Scenic(
-        id = "aurora",
-        drawableRes = R.drawable.img_tv_wallpaper_aurora_1796827751335,
-        titleAr = "شفق القمم الجبلية",
-        titleEn = "Alpine Aurora Night"
-    ),
-    ScreensaverSlide.Scenic(
-        id = "desert",
-        drawableRes = R.drawable.img_tv_wallpaper_desert_1796827753330,
-        titleAr = "صحراء النجوم الذهبية",
-        titleEn = "Starlit Arabian Dunes"
-    ),
-    ScreensaverSlide.Scenic(
-        id = "cinema",
-        drawableRes = R.drawable.img_tv_wallpaper_cinema_1796827756362,
-        titleAr = "أفق سينمائي داكن",
-        titleEn = "Cinema Dark Horizon"
-    )
-)
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 private val builtinScreensaverAzkarAr = listOf(
     "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ، سُبْحَانَ اللَّهِ الْعَظِيمِ",
@@ -173,55 +127,54 @@ fun TvCinematicScreensaver(
 ) {
     BackHandler { onExit() }
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
+    val imageLoader = remember(context) { OfoqScreensaverImageLoader.get(context) }
 
-    // Build slide deck honoring user preference (MIXED, SCENIC, or PHOTOS)
-    val slides = remember(config.screensaverSource, sharedMedia) {
-        val phonePhotos = sharedMedia
-            .filter { it.isImage }
-            .mapNotNull { entity ->
-                val f = File(entity.localPath)
-                if (f.exists()) {
-                    ScreensaverSlide.PhonePhoto(
-                        id = "photo_${entity.id}",
-                        file = f,
-                        titleAr = entity.fileName.substringBeforeLast('.').ifBlank { "صورة من الهاتف" },
-                        titleEn = entity.fileName.substringBeforeLast('.').ifBlank { "Phone Photo" }
-                    )
-                } else null
-            }
-
-        when (config.screensaverSource.uppercase()) {
-            "PHOTOS" -> if (phonePhotos.isNotEmpty()) phonePhotos else builtinScenicSlides
-            "SCENIC" -> builtinScenicSlides
-            else -> {
-                // Interleave scenic art and user phone photos smoothly
-                if (phonePhotos.isEmpty()) {
-                    builtinScenicSlides
-                } else {
-                    val mixed = mutableListOf<ScreensaverSlide>()
-                    val maxLen = maxOf(builtinScenicSlides.size, phonePhotos.size)
-                    for (i in 0 until maxLen) {
-                        mixed += builtinScenicSlides[i % builtinScenicSlides.size]
-                        if (i < phonePhotos.size) {
-                            mixed += phonePhotos[i]
-                        }
-                    }
-                    mixed
-                }
-            }
-        }
+    // Non-repeating Fisher-Yates shuffled deck across selected categories (10-40+ minutes without repetition!)
+    var deckEpoch by remember { mutableIntStateOf(0) }
+    val slides = remember(
+        config.screensaverCategoriesCsv,
+        config.screensaverSource,
+        config.screensaverIncludePhonePhotos,
+        sharedMedia,
+        deckEpoch
+    ) {
+        ScreensaverCatalog.buildShuffledDeck(
+            categoriesCsv = config.screensaverCategoriesCsv,
+            sourceMode = config.screensaverSource,
+            includePhonePhotos = config.screensaverIncludePhonePhotos,
+            sharedMedia = sharedMedia
+        )
     }
 
     var slideIndex by remember { mutableIntStateOf(0) }
     val safeSlideIndex = if (slides.isEmpty()) 0 else ((slideIndex % slides.size) + slides.size) % slides.size
-    val currentSlide = slides.getOrElse(safeSlideIndex) { builtinScenicSlides.first() }
+    val currentSlide = slides[safeSlideIndex]
     val slideDurationSec = config.screensaverSlideSeconds.coerceIn(8, 120)
 
-    // Auto-advance slides
+    // Silently preload the next remote HD slide into the 15MB bounded cache so crossfades are silky smooth!
+    LaunchedEffect(safeSlideIndex, slides) {
+        if (slides.size > 1) {
+            val nextSlide = slides[(safeSlideIndex + 1) % slides.size]
+            if (nextSlide is CatalogSlide.RemotePhoto) {
+                val req = ImageRequest.Builder(context)
+                    .data(nextSlide.url)
+                    .build()
+                imageLoader.enqueue(req)
+            }
+        }
+    }
+
+    // Auto-advance through the entire shuffled deck before reshuffling (no repeat for 10-40+ min!)
     LaunchedEffect(slides.size, slideDurationSec, safeSlideIndex) {
         delay(slideDurationSec * 1000L)
-        slideIndex = (safeSlideIndex + 1) % slides.size.coerceAtLeast(1)
+        if (safeSlideIndex + 1 >= slides.size) {
+            slideIndex = 0
+            deckEpoch++
+        } else {
+            slideIndex = safeSlideIndex + 1
+        }
     }
 
     // Build rotating Azkar & Phone Notes ticker
@@ -242,7 +195,7 @@ fun TvCinematicScreensaver(
         }
     }
 
-    // OLED Burn-In Protection: gently drift HUD position every 60 seconds within ±26dp
+    // OLED Burn-In Protection: gently drift HUD position every 60 seconds within ±24dp
     var burnInStep by remember { mutableIntStateOf(0) }
     LaunchedEffect(config.screensaverBurnInProtection) {
         while (config.screensaverBurnInProtection) {
@@ -280,12 +233,11 @@ fun TvCinematicScreensaver(
     }
 
     val timePattern = if (config.use24HourClock) "HH:mm" else "hh:mm"
-    val amPmPattern = "a"
     val timeText = remember(nowMillis, config.use24HourClock) {
         SimpleDateFormat(timePattern, Locale.US).format(Date(nowMillis))
     }
     val amPmText = remember(nowMillis) {
-        SimpleDateFormat(amPmPattern, Locale.US).format(Date(nowMillis))
+        SimpleDateFormat("a", Locale.US).format(Date(nowMillis))
     }
 
     val cityDisplay = remember(config, strings.isArabic) {
@@ -338,6 +290,7 @@ fun TvCinematicScreensaver(
         ) { slide ->
             KenBurnsSlideLayer(
                 slide = slide,
+                imageLoader = imageLoader,
                 kenBurnsEnabled = config.screensaverKenBurns,
                 durationSeconds = slideDurationSec,
                 panDirectionSeed = safeSlideIndex
@@ -366,7 +319,7 @@ fun TvCinematicScreensaver(
                 .padding(horizontal = 36.dp, vertical = 28.dp)
                 .offset(x = hudShiftX, y = hudShiftY)
         ) {
-            // Top Bar: Subtle Slide Caption / Phone Photo Badge + Adhan Visual Alert
+            // Top Bar: Category & Slide Caption Badge + Adhan Visual Alert
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -374,11 +327,10 @@ fun TvCinematicScreensaver(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                // Slide Caption Badge
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = ObsidianBg.copy(alpha = 0.42f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    color = ObsidianBg.copy(alpha = 0.48f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -386,15 +338,17 @@ fun TvCinematicScreensaver(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = if (currentSlide.isPhonePhoto) OfoqIcons.Photo else OfoqIcons.Sparkle,
+                            imageVector = if (currentSlide is CatalogSlide.PhonePhoto) OfoqIcons.Photo else OfoqIcons.Sparkle,
                             contentDescription = null,
-                            tint = if (currentSlide.isPhonePhoto) AccentEmerald else AccentAmber,
+                            tint = if (currentSlide is CatalogSlide.PhonePhoto) AccentEmerald else AccentAmber,
                             modifier = Modifier.size(16.dp)
                         )
+                        val cat = if (strings.isArabic) currentSlide.categoryLabelAr else currentSlide.categoryLabelEn
+                        val ttl = if (strings.isArabic) currentSlide.titleAr else currentSlide.titleEn
                         Text(
-                            text = if (strings.isArabic) currentSlide.titleAr else currentSlide.titleEn,
+                            text = "$cat  •  $ttl  (${safeSlideIndex + 1}/${slides.size})",
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = Color.White.copy(alpha = 0.92f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -425,12 +379,7 @@ fun TvCinematicScreensaver(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = OfoqIcons.Crescent,
-                                contentDescription = null,
-                                tint = AccentAmber,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            Icon(OfoqIcons.Crescent, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(22.dp))
                             Text(
                                 text = if (strings.isArabic) "حان الآن موعد أذان $prayerName" else "Time for $prayerName Adhan",
                                 style = MaterialTheme.typography.titleMedium,
@@ -450,7 +399,6 @@ fun TvCinematicScreensaver(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                // Left/Start Column: Giant Clock, Dates, Weather & Next Prayer Countdown
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
@@ -483,50 +431,39 @@ fun TvCinematicScreensaver(
                             }
                         }
 
-                        // Hijri + Gregorian + Weather pill row
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = if (strings.isArabic) {
-                                    "${prayerSchedule.hijriDateAr}  •  ${prayerSchedule.gregorianDateAr}"
-                                } else {
-                                    "${prayerSchedule.hijriDateEn}  •  ${prayerSchedule.gregorianDateEn}"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White.copy(alpha = 0.9f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = if (strings.isArabic) {
+                                "${prayerSchedule.hijriDateAr}  •  ${prayerSchedule.gregorianDateAr}"
+                            } else {
+                                "${prayerSchedule.hijriDateEn}  •  ${prayerSchedule.gregorianDateEn}"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color.White.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(OfoqIcons.Sun, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = "${config.cachedTempC}°C  •  ${if (strings.isArabic) config.cachedWeatherAr else config.cachedWeatherEn}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "•  $cityDisplay",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = TextSecondary
-                                    )
-                                }
+                                Icon(OfoqIcons.Sun, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "${config.cachedTempC}°C  •  ${if (strings.isArabic) config.cachedWeatherAr else config.cachedWeatherEn}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "•  $cityDisplay",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextSecondary
+                                )
                             }
                         }
                     }
@@ -567,7 +504,6 @@ fun TvCinematicScreensaver(
 
                 Spacer(Modifier.width(20.dp))
 
-                // Right/End Column: Rotating Quiet Azkar & Phone Notes + Remote Navigation Hint
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -638,11 +574,13 @@ fun TvCinematicScreensaver(
 
 @Composable
 private fun KenBurnsSlideLayer(
-    slide: ScreensaverSlide,
+    slide: CatalogSlide,
+    imageLoader: coil.ImageLoader,
     kenBurnsEnabled: Boolean,
     durationSeconds: Int,
     panDirectionSeed: Int
 ) {
+    val context = LocalContext.current
     val progress = remember(slide.id, panDirectionSeed) { Animatable(0f) }
     LaunchedEffect(slide.id, kenBurnsEnabled, durationSeconds, panDirectionSeed) {
         progress.snapTo(0f)
@@ -677,7 +615,7 @@ private fun KenBurnsSlideLayer(
         }
 
     when (slide) {
-        is ScreensaverSlide.Scenic -> {
+        is CatalogSlide.LocalScenic -> {
             Image(
                 painter = painterResource(id = slide.drawableRes),
                 contentDescription = slide.titleEn,
@@ -685,13 +623,187 @@ private fun KenBurnsSlideLayer(
                 modifier = imageModifier
             )
         }
-        is ScreensaverSlide.PhonePhoto -> {
+        is CatalogSlide.PhonePhoto -> {
             AsyncImage(
                 model = slide.file,
+                imageLoader = imageLoader,
                 contentDescription = slide.titleEn,
                 contentScale = ContentScale.Crop,
                 modifier = imageModifier
             )
+        }
+        is CatalogSlide.RemotePhoto -> {
+            val request = remember(slide.url, slide.fallbackRes) {
+                ImageRequest.Builder(context)
+                    .data(slide.url)
+                    .placeholder(slide.fallbackRes)
+                    .error(slide.fallbackRes)
+                    .fallback(slide.fallbackRes)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                imageLoader = imageLoader,
+                contentDescription = slide.titleEn,
+                contentScale = ContentScale.Crop,
+                modifier = imageModifier
+            )
+        }
+        is CatalogSlide.ProceduralShape -> {
+            ProceduralArtCanvas(
+                styleIndex = slide.styleIndex,
+                seed = slide.seed,
+                progress = p,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+/**
+ * 100% Offline Procedural Artistic Shapes Canvas (0 KB APK bloat, infinite smooth motion).
+ */
+@Composable
+private fun ProceduralArtCanvas(
+    styleIndex: Int,
+    seed: Int,
+    progress: Float,
+    modifier: Modifier = Modifier
+) {
+    val palettes = listOf(
+        Triple(Color(0xFF060B19), Color(0xFF38BDF8), Color(0xFFF59E0B)),
+        Triple(Color(0xFF071318), Color(0xFF10B981), Color(0xFF38BDF8)),
+        Triple(Color(0xFF12081B), Color(0xFFA855F7), Color(0xFF38BDF8)),
+        Triple(Color(0xFF160D06), Color(0xFFF59E0B), Color(0xFFFB7185)),
+        Triple(Color(0xFF081022), Color(0xFF60A5FA), Color(0xFF34D399))
+    )
+    val (bg, c1, c2) = palettes[seed % palettes.size]
+
+    Canvas(modifier = modifier.background(bg)) {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val cy = h * 0.45f
+        val minDim = minOf(w, h)
+
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(c1.copy(alpha = 0.28f), c2.copy(alpha = 0.08f), bg),
+                center = Offset(cx + cos(progress * PI * 2).toFloat() * w * 0.08f, cy),
+                radius = minDim * 0.95f
+            )
+        )
+
+        when (styleIndex % 5) {
+            0 -> {
+                // Sacred Islamic Geometric Star Mandala
+                val points = if (seed % 2 == 0) 8 else 12
+                val rotation = progress * 0.6f
+                for (layer in 1..4) {
+                    val r = minDim * (0.14f * layer)
+                    val path = Path()
+                    for (i in 0 until points) {
+                        val a = rotation + (i * 2.0 * PI / points)
+                        val x = cx + cos(a).toFloat() * r
+                        val y = cy + sin(a).toFloat() * r
+                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    path.close()
+                    drawPath(
+                        path = path,
+                        color = (if (layer % 2 == 0) c1 else c2).copy(alpha = 0.55f - layer * 0.08f),
+                        style = Stroke(width = 3.2f)
+                    )
+                    val innerPath = Path()
+                    for (i in 0 until points) {
+                        val a = -rotation + ((i + 0.5) * 2.0 * PI / points)
+                        val x = cx + cos(a).toFloat() * r * 0.88f
+                        val y = cy + sin(a).toFloat() * r * 0.88f
+                        if (i == 0) innerPath.moveTo(x, y) else innerPath.lineTo(x, y)
+                    }
+                    innerPath.close()
+                    drawPath(
+                        path = innerPath,
+                        color = Color.White.copy(alpha = 0.24f),
+                        style = Stroke(width = 1.8f)
+                    )
+                }
+            }
+            1 -> {
+                // Flowing Aurora Silk Ribbons
+                for (band in 0 until 7) {
+                    val path = Path()
+                    val baseY = h * (0.22f + band * 0.085f)
+                    for (step in 0..24) {
+                        val t = step / 24f
+                        val x = w * t
+                        val y = baseY + sin(t * 4.5 + progress * 2.8 + band * 0.7).toFloat() * (minDim * 0.09f)
+                        if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(
+                        path = path,
+                        brush = Brush.horizontalGradient(listOf(c1.copy(alpha = 0.5f), c2.copy(alpha = 0.5f), c1.copy(alpha = 0.15f))),
+                        style = Stroke(width = 6f + band * 1.4f)
+                    )
+                }
+            }
+            2 -> {
+                // Glowing Orbital Rings
+                for (ring in 1..6) {
+                    val r = minDim * (0.08f + ring * 0.085f)
+                    drawCircle(
+                        color = (if (ring % 2 == 0) c1 else c2).copy(alpha = 0.42f - ring * 0.05f),
+                        radius = r,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = 2.6f)
+                    )
+                    val angle = progress * 2.0 * PI * (if (ring % 2 == 0) 1 else -1) + ring
+                    val orbX = cx + cos(angle).toFloat() * r
+                    val orbY = cy + sin(angle).toFloat() * r
+                    drawCircle(color = Color.White.copy(alpha = 0.9f), radius = 5.5f, center = Offset(orbX, orbY))
+                }
+            }
+            3 -> {
+                // Deep Sky Constellation Matrix
+                val pts = List(22) { idx ->
+                    val hash = (idx * 37 + seed * 19) % 100
+                    val x = w * ((hash % 17) / 17f * 0.86f + 0.07f) + sin(progress * 2.0 + idx).toFloat() * 14f
+                    val y = h * (((idx * 29 + seed) % 13) / 13f * 0.76f + 0.08f) + cos(progress * 2.0 + idx).toFloat() * 10f
+                    Offset(x, y)
+                }
+                for (i in pts.indices) {
+                    for (j in i + 1 until pts.size) {
+                        val dist = (pts[i] - pts[j]).getDistance()
+                        if (dist < minDim * 0.34f) {
+                            drawLine(
+                                color = c1.copy(alpha = (1f - dist / (minDim * 0.34f)) * 0.38f),
+                                start = pts[i],
+                                end = pts[j],
+                                strokeWidth = 1.6f
+                            )
+                        }
+                    }
+                    drawCircle(color = if (i % 3 == 0) c2 else Color.White, radius = 4.2f, center = pts[i])
+                }
+            }
+            else -> {
+                // Frosted Geometric Prisms & Horizon Layers
+                for (i in 0 until 6) {
+                    val offset = (progress - 0.5f) * 60f * (if (i % 2 == 0) 1f else -1f)
+                    val path = Path().apply {
+                        moveTo(0f, h * (0.35f + i * 0.1f))
+                        lineTo(w * 0.45f + offset, h * (0.20f + i * 0.11f))
+                        lineTo(w, h * (0.38f + i * 0.09f))
+                        lineTo(w, h)
+                        lineTo(0f, h)
+                        close()
+                    }
+                    drawPath(
+                        path = path,
+                        color = (if (i % 2 == 0) c1 else c2).copy(alpha = 0.09f + i * 0.02f)
+                    )
+                }
+            }
         }
     }
 }

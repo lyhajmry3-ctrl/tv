@@ -245,6 +245,49 @@ class DeviceBridge(private val context: Context) {
         return isMuted()
     }
 
+    fun muteAudio(): Boolean {
+        val am = audioManager ?: return false
+        runCatching {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+        }
+        return isMuted()
+    }
+
+    fun playNavigationSound(isClick: Boolean = false) {
+        val am = audioManager ?: return
+        runCatching {
+            val fx = if (isClick) AudioManager.FX_KEY_CLICK else AudioManager.FX_FOCUS_NAVIGATION_RIGHT
+            am.playSoundEffect(fx, 0.45f)
+        }
+    }
+
+    /**
+     * Quick RAM Boost Cleaner for low-RAM Chinese Android TVs:
+     * kills idle background processes, trims image memory cache, and returns freed MB.
+     */
+    fun boostMemoryRam(installedPackages: List<String>): Pair<Long, Long> {
+        val actMgr = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return 0L to 0L
+        val beforeInfo = ActivityManager.MemoryInfo()
+        actMgr.getMemoryInfo(beforeInfo)
+        val beforeMb = beforeInfo.availMem / (1024 * 1024)
+
+        runCatching {
+            installedPackages.forEach { pkg ->
+                if (pkg != context.packageName) {
+                    actMgr.killBackgroundProcesses(pkg)
+                }
+            }
+            System.gc()
+        }
+
+        val afterInfo = ActivityManager.MemoryInfo()
+        actMgr.getMemoryInfo(afterInfo)
+        val afterMb = afterInfo.availMem / (1024 * 1024)
+        val freedMb = (afterMb - beforeMb).coerceAtLeast(0L)
+        return freedMb to afterMb
+    }
+
     fun readTelemetry(): DeviceTelemetry {
         val stat = StatFs(Environment.getDataDirectory().path)
         val totalBytes = stat.blockCountLong * stat.blockSizeLong

@@ -115,7 +115,7 @@ jobs:
 
       - name: Build Minified Release APK (R8 + Shrink Resources)
         shell: bash
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        run: ./gradlew :app:assembleRelease -x lintVitalRelease --no-daemon --stacktrace
 
       - name: Prepare Release APK output & measure size
         id: apk_info

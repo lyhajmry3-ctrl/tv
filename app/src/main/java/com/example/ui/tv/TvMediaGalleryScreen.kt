@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -27,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -45,6 +49,7 @@ import com.example.data.local.TvDashboardConfig
 import com.example.ui.components.CinematicWallpaperBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.OfoqIcons
+import com.example.ui.components.tvFocusFrame
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.TextSecondary
 import java.io.File
@@ -59,6 +64,10 @@ fun TvMediaGalleryScreen(
     onDeleteMedia: (SharedMediaEntity) -> Unit
 ) {
     var selectedItem by remember { mutableStateOf<SharedMediaEntity?>(null) }
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { initialFocus.requestFocus() }
+    }
     BackHandler {
         if (selectedItem != null) selectedItem = null else onBack()
     }
@@ -75,7 +84,13 @@ fun TvMediaGalleryScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("tv_media_back_button")) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .focusRequester(initialFocus)
+                        .tvFocusFrame(label = strings.back, shape = CircleShape)
+                        .testTag("tv_media_back_button")
+                ) {
                     Icon(OfoqIcons.ArrowBack, contentDescription = strings.back, tint = Color.White)
                 }
                 Text(
@@ -103,11 +118,16 @@ fun TvMediaGalleryScreen(
                     columns = GridCells.Adaptive(minSize = 165.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 68.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     items(mediaList, key = { it.id }) { item ->
-                        GlassCard(cornerRadius = 18.dp, contentPadding = 10.dp, onClick = { selectedItem = item }) {
+                        GlassCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = 10.dp,
+                            focusLabel = item.fileName,
+                            onClick = { selectedItem = item }
+                        ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(
                                     modifier = Modifier
@@ -162,7 +182,10 @@ fun TvMediaGalleryScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(onClick = { selectedItem = null }) {
+                            IconButton(
+                                onClick = { selectedItem = null },
+                                modifier = Modifier.tvFocusFrame(label = strings.close, shape = CircleShape)
+                            ) {
                                 Icon(OfoqIcons.Close, contentDescription = strings.close, tint = Color.White)
                             }
                         }
@@ -190,20 +213,30 @@ fun TvMediaGalleryScreen(
                                         onSetAsWallpaper(viewing)
                                         selectedItem = null
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = strings.setAsWallpaper, shape = RoundedCornerShape(24.dp))
                                 ) {
                                     Icon(OfoqIcons.Photo, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
                                     Text(strings.setAsWallpaper, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            Button(onClick = { onOpenFile(viewing) }, modifier = Modifier.weight(1f)) {
+                            Button(
+                                onClick = { onOpenFile(viewing) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusFrame(label = strings.openFile, shape = RoundedCornerShape(24.dp))
+                            ) {
                                 Text(strings.openFile, maxLines = 1)
                             }
-                            IconButton(onClick = {
-                                onDeleteMedia(viewing)
-                                selectedItem = null
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    onDeleteMedia(viewing)
+                                    selectedItem = null
+                                },
+                                modifier = Modifier.tvFocusFrame(label = strings.delete, shape = CircleShape)
+                            ) {
                                 Icon(OfoqIcons.Delete, contentDescription = strings.delete, tint = MaterialTheme.colorScheme.error)
                             }
                         }

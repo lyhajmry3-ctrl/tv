@@ -128,29 +128,59 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 24.dp,
     isHighlighted: Boolean = false,
+    focusLabel: String = "",
     onClick: (() -> Unit)? = null,
     contentPadding: Dp = 18.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val focusController = LocalTvFocusController.current
     var isFocused by remember { mutableStateOf(false) }
     val active = isFocused || isHighlighted
+    val targetScale = when {
+        !isFocused -> 1f
+        focusController.style == TvFocusStyle.GOLD_CRISP -> 1f
+        focusController.style == TvFocusStyle.NEON_CYAN -> 1.035f
+        else -> 1.045f
+    }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.025f else 1f,
+        targetValue = targetScale,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "glass_focus_scale"
     )
     val shape: Shape = RoundedCornerShape(cornerRadius)
-    val borderColor = if (active) MaterialTheme.colorScheme.primary else GlassBorder
-    val borderWidth = if (active) 2.dp else 1.dp
-    val bgColor = if (active) GlassSurfaceHighlight else GlassSurface
+    val borderColor = when {
+        isFocused && focusController.style == TvFocusStyle.GLOW_ZOOM -> Color.White
+        isFocused && focusController.style == TvFocusStyle.GOLD_CRISP -> Color(0xFFF59E0B)
+        isFocused && focusController.style == TvFocusStyle.NEON_CYAN -> Color(0xFF38BDF8)
+        active -> MaterialTheme.colorScheme.primary
+        else -> GlassBorder
+    }
+    val borderWidth = if (isFocused) 3.5.dp else if (active) 2.dp else 1.dp
+    val bgColor = if (isFocused) {
+        borderColor.copy(alpha = 0.16f)
+    } else if (active) {
+        GlassSurfaceHighlight
+    } else {
+        GlassSurface
+    }
 
     val interactiveModifier = if (onClick != null) {
         modifier
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { st ->
+                val now = st.isFocused
+                if (now && !isFocused) {
+                    if (focusLabel.isNotBlank()) focusController.onFocusChangedLabel(focusLabel)
+                    if (focusController.soundsEnabled) focusController.onPlayFocusSound(false)
+                }
+                isFocused = now
+            }
             .focusable()
             .clip(shape)
-            .clickable(onClick = onClick)
+            .clickable {
+                if (focusController.soundsEnabled) focusController.onPlayFocusSound(true)
+                onClick()
+            }
     } else {
         modifier
             .scale(scale)
@@ -162,7 +192,7 @@ fun GlassCard(
         shape = shape,
         color = bgColor,
         border = BorderStroke(borderWidth, borderColor),
-        tonalElevation = if (active) 8.dp else 2.dp
+        tonalElevation = if (isFocused) 12.dp else if (active) 8.dp else 2.dp
     ) {
         Box(modifier = Modifier.padding(contentPadding), content = content)
     }

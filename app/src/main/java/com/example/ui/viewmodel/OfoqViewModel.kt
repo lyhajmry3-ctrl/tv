@@ -20,6 +20,7 @@ import com.example.data.local.WidgetConfigEntity
 import com.example.domain.DeviceBridge
 import com.example.domain.DeviceTelemetry
 import com.example.domain.InstalledAppInfo
+import com.example.domain.OfoqScreensaverImageLoader
 import com.example.domain.PhoneLocationTimeSync
 import com.example.domain.PrayerSchedule
 import com.example.domain.PrayerTimeEngine
@@ -37,6 +38,7 @@ import com.example.service.VpnControlBus
 import com.example.service.VpnDnsProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -113,6 +115,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     val discoveredTvs: StateFlow<List<DiscoveredTv>> = phoneLanClient.discoveredTvs
     val isMouseServiceRunning: StateFlow<Boolean> = MouseControlBus.isServiceRunning
     val isMouseActive: StateFlow<Boolean> = MouseControlBus.isMouseActive
+    val isInAppMouseActive: StateFlow<Boolean> = MouseControlBus.isInAppMouseActive
     val isVpnConnected: StateFlow<Boolean> = VpnControlBus.isConnected
     val vpnActiveDns: StateFlow<String> = VpnControlBus.activeDns
     val vpnQueriesProtected: StateFlow<Long> = VpnControlBus.queriesProtected
@@ -175,6 +178,14 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val aiMessages: StateFlow<List<AiChatMessage>> = _aiMessages.asStateFlow()
 
+    private val _focusedElementLabel = MutableStateFlow("")
+    val focusedElementLabel: StateFlow<String> = _focusedElementLabel.asStateFlow()
+
+    private val _sleepTimerRemainingSec = MutableStateFlow(0)
+    val sleepTimerRemainingSec: StateFlow<Int> = _sleepTimerRemainingSec.asStateFlow()
+
+    private var sleepTimerJob: Job? = null
+
     @Volatile
     private var lastUserInteractionMs: Long = System.currentTimeMillis()
 
@@ -193,7 +204,8 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             MouseControlBus.updateSettings(
                 mouseKey = cfg.mouseToggleKeyCode,
                 networkKey = cfg.networkShortcutKeyCode,
-                speed = cfg.mouseSpeed
+                speed = cfg.mouseSpeed,
+                context = getApplication()
             )
             refreshInstalledApps()
             refreshTelemetry()
@@ -203,13 +215,14 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             connectToTv("127.0.0.1")
         }
 
-        // Sync saved mouse key mappings into MouseControlBus whenever Room config changes
+        // Sync saved mouse key mappings into MouseControlBus & SharedPreferences whenever Room config changes
         viewModelScope.launch {
             repository.configFlow.collect { cfg ->
                 MouseControlBus.updateSettings(
                     mouseKey = cfg.mouseToggleKeyCode,
                     networkKey = cfg.networkShortcutKeyCode,
-                    speed = cfg.mouseSpeed
+                    speed = cfg.mouseSpeed,
+                    context = getApplication()
                 )
             }
         }
@@ -256,6 +269,8 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         timeoutMinutes: Int? = null,
         slideSeconds: Int? = null,
         source: String? = null,
+        categoriesCsv: String? = null,
+        includePhonePhotos: Boolean? = null,
         kenBurns: Boolean? = null,
         showClockWeather: Boolean? = null,
         showPrayer: Boolean? = null,
@@ -269,11 +284,112 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                     screensaverTimeoutMinutes = timeoutMinutes ?: cur.screensaverTimeoutMinutes,
                     screensaverSlideSeconds = slideSeconds ?: cur.screensaverSlideSeconds,
                     screensaverSource = source ?: cur.screensaverSource,
+                    screensaverCategoriesCsv = categoriesCsv ?: cur.screensaverCategoriesCsv,
+                    screensaverIncludePhonePhotos = includePhonePhotos ?: cur.screensaverIncludePhonePhotos,
                     screensaverKenBurns = kenBurns ?: cur.screensaverKenBurns,
                     screensaverShowClockWeather = showClockWeather ?: cur.screensaverShowClockWeather,
                     screensaverShowPrayer = showPrayer ?: cur.screensaverShowPrayer,
                     screensaverShowAzkarNotes = showAzkarNotes ?: cur.screensaverShowAzkarNotes,
                     screensaverBurnInProtection = burnInProtection ?: cur.screensaverBurnInProtection
+                )
+            }
+        }
+    }
+
+    // --- TV Remote Focus, Sounds, RAM Boost, Sleep Timer & Parental PIN ---
+    fun setFocusedElementLabel(label: String) {
+        _focusedElementLabel.value = label
+    }
+
+    fun playFocusSound(isClick: Boolean) {
+        if (config.value.remoteFocusSounds) {
+            deviceBridge.playNavigationSound(isClick = isClick)
+        }
+    }
+
+    fun setFocusStyle(styleKey: String) {
+        viewModelScope.launch {
+            repository.updateConfig { it.copy(focusStyle = styleKey) }
+        }
+    }
+
+    fun setRemoteFocusSounds(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateConfig { it.copy(remoteFocusSounds = enabled) }
+        }
+    }
+
+    fun setShowRemoteGuideBar(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateConfig { it.copy(showRemoteGuideBar = enabled) }
+        }
+    }
+
+    fun boostRamNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            OfoqScreensaverImageLoader.clearMemoryCache()
+            val pkgs = _installedApps.value.map { it.packageName }
+            val (freedMb, availMb) = deviceBridge.boostMemoryRam(pkgs)
+            _telemetry.value = deviceBridge.readTelemetry()
+            val isAr = config.value.languageCode == "ar"
+            showBanner(
+                if (isAr) {
+                    if (freedMb > 0L) "⚡ تم تسريع التلفاز! تحرير $freedMb MB • الرام المتاح الآن: $availMb MB"
+                    else "⚡ تم تنظيف الذاكرة المؤقتة • الرام المتاح الآن: $availMb MB"
+                } else {
+                    if (freedMb > 0L) "⚡ RAM Boosted! Freed $freedMb MB • Free RAM: $availMb MB"
+                    else "⚡ Cache cleared • Free RAM: $availMb MB"
+                }
+            )
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepTimerJob?.cancel()
+        val isAr = config.value.languageCode == "ar"
+        if (minutes <= 0) {
+            _sleepTimerRemainingSec.value = 0
+            showBanner(if (isAr) "تم إلغاء مؤقت النوم" else "Sleep timer cancelled")
+            return
+        }
+        val totalSec = minutes * 60
+        _sleepTimerRemainingSec.value = totalSec
+        showBanner(
+            if (isAr) "🌙 مؤقت النوم: سيتم كتم الصوت وتشغيل الشاشة الداكنة بعد $minutes دقيقة"
+            else "🌙 Sleep timer set for $minutes min"
+        )
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalSec
+            while (remaining > 0 && isActive) {
+                delay(1_000L)
+                remaining -= 1
+                _sleepTimerRemainingSec.value = remaining
+            }
+            if (isActive && remaining <= 0) {
+                deviceBridge.muteAudio()
+                refreshTelemetry()
+                setAmbientMode(true)
+                showBanner(
+                    if (config.value.languageCode == "ar") "🌙 انتهى مؤقت النوم — تم كتم الصوت"
+                    else "🌙 Sleep timer finished — Audio muted"
+                )
+            }
+        }
+    }
+
+    fun updateParentalPin(
+        enabled: Boolean? = null,
+        pinCode: String? = null,
+        lockSettings: Boolean? = null,
+        lockOriginalOs: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            repository.updateConfig { cur ->
+                cur.copy(
+                    parentalPinEnabled = enabled ?: cur.parentalPinEnabled,
+                    parentalPinCode = pinCode ?: cur.parentalPinCode,
+                    lockSettingsWithPin = lockSettings ?: cur.lockSettingsWithPin,
+                    lockOriginalOsWithPin = lockOriginalOs ?: cur.lockOriginalOsWithPin
                 )
             }
         }
@@ -406,18 +522,26 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * NEVER dumps the user into Android Settings when they press the Mouse button!
+     * - If the global Accessibility Service is enabled -> toggles the system-wide mouse over all apps.
+     * - Otherwise -> immediately activates the Instant In-App Mouse overlay inside Ofoq TV & Web Hub.
+     */
     fun toggleVirtualMouse() {
-        if (!MouseControlBus.isServiceRunning.value) {
+        val isAr = config.value.languageCode == "ar"
+        if (MouseControlBus.isServiceRunning.value) {
+            MouseControlBus.dispatch(MouseActionEvent.Toggle)
+        } else {
+            val next = !MouseControlBus.isInAppMouseActive.value
+            MouseControlBus.setInAppMouseActive(next)
             showBanner(
-                if (config.value.languageCode == "ar") {
-                    "فعّل خدمة الماوس (Accessibility) من الإعدادات أولاً ليعمل الماوس فوق كل التطبيقات"
+                if (next) {
+                    if (isAr) "🖱️ الماوس نشط الآن! حرّك بالأسهم واضغط OK للنقر"
+                    else "🖱️ Mouse Active! Move with D-Pad, OK to click"
                 } else {
-                    "Enable Ofoq Mouse Accessibility service in Settings first"
+                    if (isAr) "تم إيقاف الماوس الافتراضي" else "Virtual Mouse Off"
                 }
             )
-            deviceBridge.openAccessibilitySettings()
-        } else {
-            MouseControlBus.dispatch(MouseActionEvent.Toggle)
         }
     }
 
@@ -576,8 +700,32 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavoriteApp(packageName: String) {
         viewModelScope.launch {
-            val isFav = appPrefs.value.firstOrNull { it.packageName == packageName }?.isFavorite == true
-            repository.toggleFavoriteApp(packageName, isFav)
+            val cur = appPrefs.value.firstOrNull { it.packageName == packageName }
+            repository.toggleFavoriteApp(
+                packageName = packageName,
+                currentlyFavorite = cur?.isFavorite == true,
+                currentlyLocked = cur?.isLocked == true
+            )
+        }
+    }
+
+    fun toggleLockedApp(packageName: String) {
+        viewModelScope.launch {
+            val cur = appPrefs.value.firstOrNull { it.packageName == packageName }
+            val nextLocked = !(cur?.isLocked == true)
+            repository.toggleLockedApp(
+                packageName = packageName,
+                currentlyFavorite = cur?.isFavorite == true,
+                currentlyLocked = cur?.isLocked == true
+            )
+            val isAr = config.value.languageCode == "ar"
+            showBanner(
+                if (nextLocked) {
+                    if (isAr) "🔒 تم قفل التطبيق برقم سري" else "🔒 App locked with PIN"
+                } else {
+                    if (isAr) "🔓 تم فك قفل التطبيق" else "🔓 App unlocked"
+                }
+            )
         }
     }
 
@@ -752,13 +900,8 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 true to "WEB_HUB"
             }
             "MOUSE_TOGGLE" -> {
-                if (MouseControlBus.isServiceRunning.value) {
-                    MouseControlBus.dispatch(MouseActionEvent.Toggle)
-                    true to "Mouse toggled"
-                } else {
-                    showBanner(if (isAr) "فعّل خدمة الماوس في الإعدادات أولاً" else "Enable Mouse Accessibility service first")
-                    false to "Accessibility service not enabled"
-                }
+                toggleVirtualMouse()
+                true to "Mouse toggled"
             }
             "MOUSE_MOVE" -> {
                 val dx = payload.optDouble("dx", 0.0).toFloat()
@@ -859,6 +1002,8 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                         screensaverTimeoutMinutes = if (payload.has("timeoutMinutes")) payload.optInt("timeoutMinutes") else cur.screensaverTimeoutMinutes,
                         screensaverSlideSeconds = if (payload.has("slideSeconds")) payload.optInt("slideSeconds") else cur.screensaverSlideSeconds,
                         screensaverSource = if (payload.has("source")) payload.optString("source", cur.screensaverSource) else cur.screensaverSource,
+                        screensaverCategoriesCsv = if (payload.has("categoriesCsv")) payload.optString("categoriesCsv", cur.screensaverCategoriesCsv) else cur.screensaverCategoriesCsv,
+                        screensaverIncludePhonePhotos = if (payload.has("includePhonePhotos")) payload.optBoolean("includePhonePhotos") else cur.screensaverIncludePhonePhotos,
                         screensaverKenBurns = if (payload.has("kenBurns")) payload.optBoolean("kenBurns") else cur.screensaverKenBurns,
                         screensaverShowClockWeather = if (payload.has("showClockWeather")) payload.optBoolean("showClockWeather") else cur.screensaverShowClockWeather,
                         screensaverShowPrayer = if (payload.has("showPrayer")) payload.optBoolean("showPrayer") else cur.screensaverShowPrayer,
@@ -867,6 +1012,15 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 true to "Screensaver updated"
+            }
+            "BOOST_RAM" -> {
+                boostRamNow()
+                true to "RAM Boosted"
+            }
+            "SET_SLEEP_TIMER" -> {
+                val mins = payload.optInt("minutes", 0)
+                setSleepTimerMinutes(mins)
+                true to "Sleep timer: ${mins}m"
             }
             "SET_PRAYER_CITY" -> {
                 val city = payload.optString("cityKey", "riyadh")

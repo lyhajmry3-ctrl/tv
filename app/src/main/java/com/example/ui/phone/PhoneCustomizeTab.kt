@@ -48,6 +48,8 @@ import com.example.data.local.DailyScheduleEntity
 import com.example.data.local.TvDashboardConfig
 import com.example.data.local.WidgetConfigEntity
 import com.example.domain.PrayerTimeEngine
+import com.example.domain.ScreensaverCatalog
+import com.example.domain.ScreensaverCategory
 import com.example.ui.components.GlassCard
 import com.example.ui.components.wallpaperDrawableForKey
 import com.example.ui.i18n.LocalAppStrings
@@ -314,21 +316,57 @@ fun PhoneCustomizeTab(
                         }
                     }
 
+                    val selectedCats = ScreensaverCategory.parseCsv(config.screensaverCategoriesCsv)
+                    val totalSlides = ScreensaverCatalog.countForCategories(
+                        categoriesCsv = config.screensaverCategoriesCsv,
+                        includePhonePhotos = config.screensaverIncludePhonePhotos,
+                        phonePhotoCount = 0
+                    )
+                    val estMin = ((totalSlides * config.screensaverSlideSeconds) / 60).coerceAtLeast(1)
+
+                    Text(
+                        text = if (strings.isArabic) {
+                            "قوائم الصور بدون تكرار ($totalSlides خلفية ≈ $estMin دقيقة):"
+                        } else {
+                            "Non-Repeating Galleries ($totalSlides slides ≈ ${estMin}m):"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AccentAmber
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val sources = listOf(
-                            Triple("MIXED", "الكل + صوري", "Mixed + Photos"),
-                            Triple("SCENIC", "خلفيات فنية", "Scenic Only"),
-                            Triple("PHOTOS", "صوري فقط", "Photos Only")
-                        )
-                        items(sources) { (key, ar, en) ->
+                        items(ScreensaverCategory.entries) { cat ->
+                            val isSelected = cat in selectedCats
                             FilterChip(
-                                selected = config.screensaverSource == key,
+                                selected = isSelected,
                                 onClick = {
-                                    onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("source", key))
+                                    val next = if (isSelected && selectedCats.size > 1) selectedCats - cat else selectedCats + cat
+                                    onSendCommand(
+                                        "UPDATE_SCREENSAVER",
+                                        JSONObject().put("categoriesCsv", ScreensaverCategory.toCsv(next))
+                                    )
                                 },
-                                label = { Text(if (strings.isArabic) ar else en) }
+                                label = { Text(if (strings.isArabic) cat.labelAr else cat.labelEn) }
                             )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (strings.isArabic) "دمج صور الهاتف ضمن شاشة التوقف" else "Include Shared Phone Photos",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = config.screensaverIncludePhonePhotos,
+                            onCheckedChange = { v ->
+                                onSendCommand("UPDATE_SCREENSAVER", JSONObject().put("includePhonePhotos", v))
+                            }
+                        )
                     }
 
                     Row(

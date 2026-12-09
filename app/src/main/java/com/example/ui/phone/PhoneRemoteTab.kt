@@ -545,6 +545,31 @@ fun PhoneRemoteTab(
                         )
                     }
 
+                    // Extra Shortcut Row 3: Quick RAM Boost + 30m Sleep Timer
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        RemoteKeyButton(
+                            label = if (strings.isArabic) "⚡ تسريع الرام" else "⚡ Boost RAM",
+                            icon = OfoqIcons.Sparkle,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onSendCommand("BOOST_RAM", JSONObject()) }
+                        )
+                        RemoteKeyButton(
+                            label = if (strings.isArabic) "🌙 نوم 30 د" else "🌙 Sleep 30m",
+                            icon = OfoqIcons.Crescent,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onSendCommand("SET_SLEEP_TIMER", JSONObject().put("minutes", 30)) }
+                        )
+                        RemoteKeyButton(
+                            label = if (strings.isArabic) "إلغاء النوم" else "Cancel Sleep",
+                            icon = OfoqIcons.Close,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onSendCommand("SET_SLEEP_TIMER", JSONObject().put("minutes", 0)) }
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = { onSendCommand("SWITCH_ORIGINAL_OS", JSONObject()) },
                         modifier = Modifier.fillMaxWidth()

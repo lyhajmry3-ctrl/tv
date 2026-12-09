@@ -133,8 +133,32 @@ class OfoqRepository(private val dao: OfoqDao) {
 
     suspend fun deleteNote(id: Long) = dao.deleteNote(id)
 
-    suspend fun toggleFavoriteApp(packageName: String, currentlyFavorite: Boolean) {
-        dao.upsertAppPreference(AppPreferenceEntity(packageName = packageName, isFavorite = !currentlyFavorite))
+    suspend fun toggleFavoriteApp(
+        packageName: String,
+        currentlyFavorite: Boolean,
+        currentlyLocked: Boolean = false
+    ) {
+        dao.upsertAppPreference(
+            AppPreferenceEntity(
+                packageName = packageName,
+                isFavorite = !currentlyFavorite,
+                isLocked = currentlyLocked
+            )
+        )
+    }
+
+    suspend fun toggleLockedApp(
+        packageName: String,
+        currentlyFavorite: Boolean,
+        currentlyLocked: Boolean
+    ) {
+        dao.upsertAppPreference(
+            AppPreferenceEntity(
+                packageName = packageName,
+                isFavorite = currentlyFavorite,
+                isLocked = !currentlyLocked
+            )
+        )
     }
 
     suspend fun replaceSchedules(schedules: List<DailyScheduleEntity>) {
