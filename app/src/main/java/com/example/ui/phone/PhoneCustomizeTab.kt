@@ -91,6 +91,17 @@ fun PhoneCustomizeTab(
     val activeSsKenBurns = remoteSnapshot?.screensaverKenBurns ?: config.screensaverKenBurns
     val activeSsBurnIn = remoteSnapshot?.screensaverBurnInProtection ?: config.screensaverBurnInProtection
     val activeGithubRepo = remoteSnapshot?.githubUpdateRepo?.ifBlank { config.githubUpdateRepo } ?: config.githubUpdateRepo
+    val activeGuardWake = remoteSnapshot?.blockOldScreensaverAndGuardWake ?: config.blockOldScreensaverAndGuardWake
+    val activeAdhanOn = remoteSnapshot?.adhanAlertEnabled ?: config.adhanAlertEnabled
+    val activePreAdhanMins = remoteSnapshot?.preAdhanReminderMinutes ?: config.preAdhanReminderMinutes
+    val activeKhushu = remoteSnapshot?.khushuAutoDuckEnabled ?: config.khushuAutoDuckEnabled
+    val activeFloatOverlay = remoteSnapshot?.floatingAdhanOverlayEnabled ?: config.floatingAdhanOverlayEnabled
+    val activeAutoNightDim = remoteSnapshot?.autoNightDimEnabled ?: config.autoNightDimEnabled
+    val activeManualNightDim = remoteSnapshot?.manualNightDimActive ?: config.manualNightDimActive
+    val activeNightStrength = remoteSnapshot?.nightDimStrength ?: config.nightDimStrength
+    val activeAutoAzkar = remoteSnapshot?.autoMorningEveningAzkar ?: config.autoMorningEveningAzkar
+    val activeAzkarVoice = remoteSnapshot?.azkarVoiceEnabled ?: config.azkarVoiceEnabled
+    val activeAudioPlaying = remoteSnapshot?.isSpiritualAudioPlaying ?: false
     var phoneGithubRepoInput by rememberSaveable { mutableStateOf(activeGithubRepo) }
     LaunchedEffect(activeGithubRepo) {
         if (activeGithubRepo.isNotBlank() && phoneGithubRepoInput.isBlank()) {
@@ -471,6 +482,169 @@ fun PhoneCustomizeTab(
                                     Text(if (strings.isArabic) "تفعيل" else "Apply")
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4B. Remote TV Adhan, 10-Min Reminder, Khushu, Azkar, Night Dimming & Wake Guard
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth().testTag("phone_spiritual_comfort_card")) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(OfoqIcons.Crescent, contentDescription = null, tint = AccentAmber)
+                        Text(
+                            text = if (strings.isArabic) "الأذان، الأذكار والراحة الليلية للتلفاز" else "TV Adhan, Azkar & Night Comfort",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White
+                        )
+                    }
+
+                    @Composable
+                    fun RemoteToggleRow(label: String, checked: Boolean, key: String) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = checked,
+                                onCheckedChange = { v ->
+                                    onSendCommand("UPDATE_SPIRITUAL_SETTINGS", JSONObject().put(key, v))
+                                }
+                            )
+                        }
+                    }
+
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "منع شاشة التوقف القديمة وإعادة فتح أفق TV عند الاستيقاظ" else "Block Old Screensaver & Reopen on Wake",
+                        checked = activeGuardWake,
+                        key = "blockOldScreensaverAndGuardWake"
+                    )
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "تنبيه الأذان الصوتي العربي عند وقت الصلاة" else "Arabic Voice Adhan Alert",
+                        checked = activeAdhanOn,
+                        key = "adhanAlertEnabled"
+                    )
+
+                    Text(
+                        text = if (strings.isArabic) "التذكير قبل الأذان:" else "Pre-Adhan Reminder:",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextSecondary
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(0, 5, 10, 15, 20)) { mins ->
+                            val lbl = if (mins == 0) {
+                                if (strings.isArabic) "إيقاف" else "Off"
+                            } else {
+                                if (strings.isArabic) "$mins د" else "${mins}m"
+                            }
+                            FilterChip(
+                                selected = activePreAdhanMins == mins,
+                                onClick = {
+                                    onSendCommand(
+                                        "UPDATE_SPIRITUAL_SETTINGS",
+                                        JSONObject().put("preAdhanReminderMinutes", mins)
+                                    )
+                                },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
+
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "وضع الخشوع (خفض الصوت تلقائياً + دعاء بعد الأذان)" else "Auto Khushu Mode (Duck Audio + Duaa)",
+                        checked = activeKhushu,
+                        key = "khushuAutoDuckEnabled"
+                    )
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "ظهور التنبيه فوق التطبيقات (مثل يوتيوب)" else "Floating Alert Over YouTube & Apps",
+                        checked = activeFloatOverlay,
+                        key = "floatingAdhanOverlayEnabled"
+                    )
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "أذكار الصباح والمساء التلقائية" else "Auto Morning & Evening Azkar",
+                        checked = activeAutoAzkar,
+                        key = "autoMorningEveningAzkar"
+                    )
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "قراءة صوتية تلقائية للأذكار" else "Spoken Azkar Audio",
+                        checked = activeAzkarVoice,
+                        key = "azkarVoiceEnabled"
+                    )
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "تعتيم ليلي تلقائي للغرفة (10م – 5ف)" else "Auto Night Dimming (22:00 – 05:00)",
+                        checked = activeAutoNightDim,
+                        key = "autoNightDimEnabled"
+                    )
+                    RemoteToggleRow(
+                        label = if (strings.isArabic) "تفعيل التعتيم الليلي الآن" else "Night Comfort Dimming Now",
+                        checked = activeManualNightDim,
+                        key = "manualNightDimActive"
+                    )
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val strengths = listOf(
+                            1 to if (strings.isArabic) "تعتيم خفيف" else "Light",
+                            2 to if (strings.isArabic) "تعتيم متوسط" else "Medium",
+                            3 to if (strings.isArabic) "تعتيم عميق" else "Deep"
+                        )
+                        items(strengths) { (lvl, lbl) ->
+                            FilterChip(
+                                selected = activeNightStrength == lvl,
+                                onClick = {
+                                    onSendCommand(
+                                        "UPDATE_SPIRITUAL_SETTINGS",
+                                        JSONObject().put("nightDimStrength", lvl)
+                                    )
+                                },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
+
+                    // Instant Test & Playback Row
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { onSendCommand("TEST_PRE_ADHAN", JSONObject()) },
+                            modifier = Modifier.weight(1f).testTag("phone_test_pre_adhan_btn")
+                        ) {
+                            Text(if (strings.isArabic) "تجربة التذكير" else "Test 10m", maxLines = 1)
+                        }
+                        Button(
+                            onClick = { onSendCommand("TEST_ADHAN", JSONObject()) },
+                            modifier = Modifier.weight(1f).testTag("phone_test_adhan_btn")
+                        ) {
+                            Text(if (strings.isArabic) "تجربة الأذان" else "Test Adhan", maxLines = 1)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { onSendCommand("PLAY_AZKAR", JSONObject().put("period", "MORNING")) },
+                            modifier = Modifier.weight(1f).testTag("phone_play_morning_azkar_btn")
+                        ) {
+                            Text(if (strings.isArabic) "أذكار الصباح" else "Morning", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { onSendCommand("PLAY_AZKAR", JSONObject().put("period", "EVENING")) },
+                            modifier = Modifier.weight(1f).testTag("phone_play_evening_azkar_btn")
+                        ) {
+                            Text(if (strings.isArabic) "أذكار المساء" else "Evening", maxLines = 1)
+                        }
+                    }
+                    if (activeAudioPlaying) {
+                        OutlinedButton(
+                            onClick = { onSendCommand("STOP_SPIRITUAL_AUDIO", JSONObject()) },
+                            modifier = Modifier.fillMaxWidth().testTag("phone_stop_spiritual_audio_btn")
+                        ) {
+                            Text(if (strings.isArabic) "إيقاف الصوت والإشعار على التلفاز" else "Stop TV Audio & Alert")
                         }
                     }
                 }

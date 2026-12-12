@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TvDashboardConfig
@@ -113,6 +114,7 @@ fun TvSettingsScreen(
     updateState: AppUpdateState,
     currentVersionName: String,
     currentBuildCode: Int,
+    installedCertShort: String,
     onBack: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetWallpaper: (String) -> Unit,
@@ -128,6 +130,7 @@ fun TvSettingsScreen(
     onSetAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdatesNow: () -> Unit,
     onDownloadInstallUpdate: () -> Unit,
+    onUninstallForMigration: () -> Unit,
     onSetCity: (String) -> Unit,
     onSetCalcMethod: (String) -> Unit,
     onSetHijriOffset: (Int) -> Unit,
@@ -155,6 +158,23 @@ fun TvSettingsScreen(
     ) -> Unit,
     onPreviewScreensaver: () -> Unit,
     onOpenDreamSettings: () -> Unit,
+    isSpiritualAudioPlaying: Boolean,
+    onUpdateSpiritualSettings: (
+        guardWake: Boolean?,
+        adhanOn: Boolean?,
+        preMins: Int?,
+        khushu: Boolean?,
+        floatOverlay: Boolean?,
+        autoDim: Boolean?,
+        manualDim: Boolean?,
+        dimStrength: Int?,
+        autoAzkar: Boolean?,
+        azkarVoice: Boolean?
+    ) -> Unit,
+    onTestPreAdhan: () -> Unit,
+    onTestAdhan: () -> Unit,
+    onPlayCurrentAzkar: () -> Unit,
+    onStopSpiritualAudio: () -> Unit,
     onOpenSystemSettings: (String) -> Unit,
     onReturnOriginalOs: () -> Unit,
     onOpenHomeChooser: () -> Unit,
@@ -863,11 +883,12 @@ fun TvSettingsScreen(
                                         style = MaterialTheme.typography.titleLarge,
                                         color = Color.White
                                     )
+                                    val certSuffix = if (installedCertShort.isNotBlank()) " • ID:$installedCertShort" else ""
                                     Text(
                                         text = if (strings.isArabic) {
-                                            "الإصدار المثبّت حالياً: v$currentVersionName • رقم البناء #$currentBuildCode"
+                                            "الإصدار المثبّت حالياً: v$currentVersionName • رقم البناء #$currentBuildCode$certSuffix"
                                         } else {
-                                            "Installed version: v$currentVersionName • Build #$currentBuildCode"
+                                            "Installed version: v$currentVersionName • Build #$currentBuildCode$certSuffix"
                                         },
                                         fontFamily = SpaceGroteskFontFamily,
                                         style = MaterialTheme.typography.labelLarge,
@@ -1095,21 +1116,54 @@ fun TvSettingsScreen(
                                 }
 
                                 is AppUpdateState.ReadyToInstall -> {
-                                    val installLbl = if (strings.isArabic) "تثبيت التحديث الجاهز (${st.latestTag})" else "Install Ready Update (${st.latestTag})"
-                                    Button(
-                                        onClick = onDownloadInstallUpdate,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = StatusOnline,
-                                            contentColor = ObsidianBg
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .tvFocusFrame(label = installLbl, shape = RoundedCornerShape(24.dp))
-                                            .testTag("install_ready_update_btn")
-                                    ) {
-                                        Icon(OfoqIcons.CheckCircle, contentDescription = null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(installLbl)
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (st.signatureMismatch) {
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(AccentAmber.copy(alpha = 0.16f))
+                                                    .border(1.dp, AccentAmber.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                                    .padding(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (strings.isArabic) {
+                                                        "⚠️ تنبيه لمرة واحدة فقط: النسخة المثبتة حالياً موقّعة بمفتاح قديم (${st.installedCertShort}) مختلف عن المفتاح الثابت الجديد (${st.downloadedCertShort}). يجب حذف النسخة القديمة مرة واحدة فقط وتثبيت النسخة الجديدة، وبعدها ستتحدث جميع الإصدارات تلقائياً بدون حذف أبداً."
+                                                    } else {
+                                                        "⚠️ One-time notice: current app key (${st.installedCertShort}) differs from the new permanent key (${st.downloadedCertShort}). Uninstall once, install the new release, and all future updates will install in-place."
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = AccentAmber
+                                                )
+                                                val uninstallLbl = if (strings.isArabic) "فتح شاشة حذف النسخة القديمة" else "Uninstall Old Version"
+                                                OutlinedButton(
+                                                    onClick = onUninstallForMigration,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .tvFocusFrame(label = uninstallLbl, shape = RoundedCornerShape(24.dp))
+                                                        .testTag("uninstall_old_migration_btn")
+                                                ) {
+                                                    Text(uninstallLbl, color = AccentAmber)
+                                                }
+                                            }
+                                        }
+                                        val installLbl = if (strings.isArabic) "تثبيت التحديث الجاهز (${st.latestTag})" else "Install Ready Update (${st.latestTag})"
+                                        Button(
+                                            onClick = onDownloadInstallUpdate,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = StatusOnline,
+                                                contentColor = ObsidianBg
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .tvFocusFrame(label = installLbl, shape = RoundedCornerShape(24.dp))
+                                                .testTag("install_ready_update_btn")
+                                        ) {
+                                            Icon(OfoqIcons.CheckCircle, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(installLbl)
+                                        }
                                     }
                                 }
 
@@ -1140,6 +1194,156 @@ fun TvSettingsScreen(
                                 Icon(OfoqIcons.Refresh, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text(checkNowLbl)
+                            }
+                        }
+                    }
+                }
+
+                // 7B. Adhan, 10-Min Pre-Adhan Reminder, Khushu Mode, Azkar & Auto Night Dimming
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_adhan_azkar_card")) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(OfoqIcons.Crescent, contentDescription = null, tint = AccentAmber)
+                                Text(
+                                    text = if (strings.isArabic) "الأذان، التذكيرات، الأذكار والراحة الليلية" else "Adhan, Reminders, Azkar & Night Comfort",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White
+                                )
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "تنبيه صوتي ومرئي وقت الأذان (نغمة هادئة + صوت عربي)" else "Adhan Voice & Chime Alert at Prayer Time",
+                                checked = config.adhanAlertEnabled,
+                                onCheckedChange = { v -> onUpdateSpiritualSettings(null, v, null, null, null, null, null, null, null, null) }
+                            )
+
+                            Text(
+                                text = if (strings.isArabic) "التذكير قبل الأذان بـ:" else "Pre-Adhan Reminder:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextSecondary
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val reminderOpts = listOf(0, 5, 10, 15, 20)
+                                items(reminderOpts) { mins ->
+                                    val lbl = if (mins == 0) {
+                                        if (strings.isArabic) "إيقاف" else "Off"
+                                    } else {
+                                        if (strings.isArabic) "$mins دقائق" else "$mins min"
+                                    }
+                                    TvSelectChip(
+                                        label = lbl,
+                                        selected = config.preAdhanReminderMinutes == mins,
+                                        onClick = { onUpdateSpiritualSettings(null, null, mins, null, null, null, null, null, null, null) }
+                                    )
+                                }
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "وضع الخشوع التلقائي (خفض الصوت + دعاء ما بعد الأذان)" else "Auto Khushu Mode (Duck Media + Duaa After Adhan)",
+                                checked = config.khushuAutoDuckEnabled,
+                                onCheckedChange = { v -> onUpdateSpiritualSettings(null, null, null, v, null, null, null, null, null, null) }
+                            )
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "إظهار تنبيه الأذان والتذكير حتى فوق التطبيقات (يوتيوب وغيره)" else "Show Floating Prayer Banner Over External Apps (YouTube)",
+                                checked = config.floatingAdhanOverlayEnabled,
+                                onCheckedChange = { v -> onUpdateSpiritualSettings(null, null, null, null, v, null, null, null, null, null) }
+                            )
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "أذكار الصباح والمساء التلقائية في أوقاتها" else "Automatic Morning & Evening Azkar",
+                                checked = config.autoMorningEveningAzkar,
+                                onCheckedChange = { v -> onUpdateSpiritualSettings(null, null, null, null, null, null, null, null, v, null) }
+                            )
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "قراءة صوتية تلقائية للأذكار في وقتها" else "Spoken Audio Recitation for Azkar",
+                                checked = config.azkarVoiceEnabled,
+                                onCheckedChange = { v -> onUpdateSpiritualSettings(null, null, null, null, null, null, null, null, null, v) }
+                            )
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "تعتيم ليلي تلقائي مريح للعين (10 مساءً – 5 فجراً)" else "Automatic Eye-Comfort Night Dimming (22:00 – 05:00)",
+                                checked = config.autoNightDimEnabled,
+                                onCheckedChange = { v -> onUpdateSpiritualSettings(null, null, null, null, null, v, null, null, null, null) }
+                            )
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "تفعيل التعتيم الليلي الآن يدوياً" else "Enable Night Comfort Dimming Now",
+                                checked = config.manualNightDimActive,
+                                onCheckedChange = { v -> onUpdateSpiritualSettings(null, null, null, null, null, null, v, null, null, null) }
+                            )
+
+                            Text(
+                                text = if (strings.isArabic) "شدة التعتيم الليلي:" else "Night Dimming Strength:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextSecondary
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val levels = listOf(
+                                    1 to if (strings.isArabic) "خفيف (22%)" else "Light",
+                                    2 to if (strings.isArabic) "متوسط (38%)" else "Medium",
+                                    3 to if (strings.isArabic) "عميق (54%)" else "Deep"
+                                )
+                                items(levels) { (lvl, lbl) ->
+                                    TvSelectChip(
+                                        label = lbl,
+                                        selected = config.nightDimStrength == lvl,
+                                        onClick = { onUpdateSpiritualSettings(null, null, null, null, null, null, null, lvl, null, null) }
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                val testPreLbl = if (strings.isArabic) "تجربة التذكير (10 د)" else "Test Pre-Adhan"
+                                OutlinedButton(
+                                    onClick = onTestPreAdhan,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = testPreLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("test_pre_adhan_btn")
+                                ) {
+                                    Text(testPreLbl, maxLines = 1)
+                                }
+                                val testAdhanLbl = if (strings.isArabic) "تجربة الأذان والخشوع" else "Test Adhan"
+                                Button(
+                                    onClick = onTestAdhan,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = ObsidianBg),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = testAdhanLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("test_adhan_btn")
+                                ) {
+                                    Text(testAdhanLbl, maxLines = 1)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                val azkarLbl = if (strings.isArabic) "استماع لأذكار الوقت الآن" else "Listen to Azkar"
+                                OutlinedButton(
+                                    onClick = onPlayCurrentAzkar,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = azkarLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("play_azkar_settings_btn")
+                                ) {
+                                    Text(azkarLbl, maxLines = 1)
+                                }
+                                if (isSpiritualAudioPlaying) {
+                                    val stopLbl = if (strings.isArabic) "إيقاف الصوت" else "Stop Audio"
+                                    OutlinedButton(
+                                        onClick = onStopSpiritualAudio,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .tvFocusFrame(label = stopLbl, shape = RoundedCornerShape(24.dp))
+                                            .testTag("stop_spiritual_audio_btn")
+                                    ) {
+                                        Text(stopLbl, color = StatusError, maxLines = 1)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1206,6 +1410,14 @@ fun TvSettingsScreen(
                                 label = if (strings.isArabic) "تشغيل أفق TV تلقائياً فور إقلاع التلفاز" else "Auto-Launch Ofoq TV on TV Boot",
                                 checked = config.autoLaunchOnBoot,
                                 onCheckedChange = onSetAutoLaunchOnBoot
+                            )
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "منع شاشة التوقف القديمة وإعادة فتح أفق TV عند الاستيقاظ" else "Block Old Factory Screensaver & Reopen on Wake",
+                                checked = config.blockOldScreensaverAndGuardWake,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSpiritualSettings(enabled, null, null, null, null, null, null, null, null, null)
+                                }
                             )
 
                             Text(
@@ -1669,6 +1881,41 @@ private fun TvSwitchRow(
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, color = Color.White, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun TvSelectChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) AccentAmber.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f)
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) AccentAmber else Color.White.copy(alpha = 0.24f),
+                shape = RoundedCornerShape(14.dp)
+            )
+            .tvFocusFrame(
+                label = label,
+                shape = RoundedCornerShape(14.dp),
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) AccentAmber else Color.White,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 

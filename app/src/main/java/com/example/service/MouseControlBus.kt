@@ -16,6 +16,14 @@ sealed interface MouseActionEvent {
     data class Scroll(val scrollDown: Boolean) : MouseActionEvent
     data class GlobalAction(val actionId: Int) : MouseActionEvent
     data class InjectText(val mode: String, val text: String) : MouseActionEvent
+    data class ShowFloatingPrayerBanner(
+        val title: String,
+        val subtitle: String,
+        val duaa: String = "",
+        val durationMs: Long = 18_000L
+    ) : MouseActionEvent
+    data object HideFloatingPrayerBanner : MouseActionEvent
+    data class SetGlobalNightDim(val active: Boolean, val alpha: Float) : MouseActionEvent
 }
 
 object MouseControlBus {
@@ -26,7 +34,18 @@ object MouseControlBus {
 
     const val BOOT_PREFS_NAME = "ofoq_boot_prefs"
     const val KEY_AUTO_LAUNCH_BOOT = "auto_launch_on_boot"
+    const val KEY_GUARD_WAKE_SCREENSAVER = "guard_wake_and_screensaver"
     const val KEY_LAST_APP_MODE = "last_app_mode"
+
+    // Respects user's deliberate "Return to Original TV OS" tap so the wake/screensaver guard never fights them
+    @Volatile
+    private var originalOsEscapeActive: Boolean = false
+
+    fun markOriginalOsEscape(active: Boolean) {
+        originalOsEscapeActive = active
+    }
+
+    fun isOriginalOsEscapeActive(): Boolean = originalOsEscapeActive
 
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
@@ -121,6 +140,12 @@ object MouseControlBus {
     fun saveAutoLaunchOnBoot(context: Context, enabled: Boolean) {
         context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_AUTO_LAUNCH_BOOT, enabled)
+            .apply()
+    }
+
+    fun saveWakeAndScreensaverGuard(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_GUARD_WAKE_SCREENSAVER, enabled)
             .apply()
     }
 

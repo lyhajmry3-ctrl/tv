@@ -3,6 +3,9 @@
     <files-path
         name="shared_media"
         path="shared_media/" />
+    <files-path
+        name="app_updates"
+        path="updates/" />
     <cache-path
         name="shared_cache"
         path="." />

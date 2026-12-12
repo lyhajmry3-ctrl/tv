@@ -65,8 +65,10 @@ import com.example.data.local.SharedMediaEntity
 import com.example.data.local.TvDashboardConfig
 import com.example.data.local.WidgetConfigEntity
 import com.example.data.local.WidgetIds
+import com.example.domain.AzkarPeriod
 import com.example.domain.DeviceTelemetry
 import com.example.domain.InstalledAppInfo
+import com.example.domain.IslamicContentCatalog
 import com.example.domain.PrayerSchedule
 import com.example.domain.PrayerTimeEngine
 import com.example.ui.components.CinematicWallpaperBackdrop
@@ -105,6 +107,10 @@ fun TvHomeScreen(
     isVpnConnected: Boolean,
     vpnActiveDns: String,
     sleepTimerRemainingSec: Int,
+    currentAzkarPeriod: AzkarPeriod,
+    isSpiritualAudioPlaying: Boolean,
+    onPlayAzkar: () -> Unit,
+    onStopSpiritualAudio: () -> Unit,
     onNavigateScreen: (TvScreen) -> Unit,
     onSwitchAppMode: (AppMode) -> Unit,
     onLaunchApp: (String) -> Unit,
@@ -230,6 +236,10 @@ fun TvHomeScreen(
                                             isVpnConnected = isVpnConnected,
                                             vpnActiveDns = vpnActiveDns,
                                             sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                            currentAzkarPeriod = currentAzkarPeriod,
+                                            isSpiritualAudioPlaying = isSpiritualAudioPlaying,
+                                            onPlayAzkar = onPlayAzkar,
+                                            onStopSpiritualAudio = onStopSpiritualAudio,
                                             onLaunchApp = onLaunchApp,
                                             onOpenAllApps = { onNavigateScreen(TvScreen.APPS) },
                                             onOpenWebHub = { onNavigateScreen(TvScreen.WEB_HUB) },
@@ -266,6 +276,10 @@ fun TvHomeScreen(
                                 isVpnConnected = isVpnConnected,
                                 vpnActiveDns = vpnActiveDns,
                                 sleepTimerRemainingSec = sleepTimerRemainingSec,
+                                currentAzkarPeriod = currentAzkarPeriod,
+                                isSpiritualAudioPlaying = isSpiritualAudioPlaying,
+                                onPlayAzkar = onPlayAzkar,
+                                onStopSpiritualAudio = onStopSpiritualAudio,
                                 onLaunchApp = onLaunchApp,
                                 onOpenAllApps = { onNavigateScreen(TvScreen.APPS) },
                                 onOpenWebHub = { onNavigateScreen(TvScreen.WEB_HUB) },
@@ -615,6 +629,10 @@ private fun TvWidgetRenderer(
     isVpnConnected: Boolean,
     vpnActiveDns: String,
     sleepTimerRemainingSec: Int,
+    currentAzkarPeriod: AzkarPeriod,
+    isSpiritualAudioPlaying: Boolean,
+    onPlayAzkar: () -> Unit,
+    onStopSpiritualAudio: () -> Unit,
     onLaunchApp: (String) -> Unit,
     onOpenAllApps: () -> Unit,
     onOpenWebHub: () -> Unit,
@@ -653,7 +671,12 @@ private fun TvWidgetRenderer(
         )
         WidgetIds.AZKAR_NOTES -> AzkarNotesWidgetCard(
             notes = notes,
+            autoMorningEveningAzkar = config.autoMorningEveningAzkar,
+            azkarPeriod = currentAzkarPeriod,
+            isSpiritualAudioPlaying = isSpiritualAudioPlaying,
             isHighlighted = isHighlighted,
+            onPlayAzkar = onPlayAzkar,
+            onStopSpiritualAudio = onStopSpiritualAudio,
             onDeleteNote = onDeleteNote
         )
         WidgetIds.DEVICE -> DeviceStatusWidgetCard(
@@ -936,18 +959,110 @@ private fun FavoriteAppsWidgetCard(
 @Composable
 private fun AzkarNotesWidgetCard(
     notes: List<CustomNoteEntity>,
+    autoMorningEveningAzkar: Boolean,
+    azkarPeriod: AzkarPeriod,
+    isSpiritualAudioPlaying: Boolean,
     isHighlighted: Boolean,
+    onPlayAzkar: () -> Unit,
+    onStopSpiritualAudio: () -> Unit,
     onDeleteNote: (Long) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val periodLabel = when (azkarPeriod) {
+        AzkarPeriod.MORNING -> if (strings.isArabic) "☀️ أذكار الصباح الآن" else "☀️ Morning Azkar"
+        AzkarPeriod.EVENING -> if (strings.isArabic) "🌇 أذكار المساء الآن" else "🌇 Evening Azkar"
+        AzkarPeriod.GENERAL -> if (strings.isArabic) "📿 أذكار وطمأنينة" else "📿 Daily Azkar"
+    }
+    val featuredZikr = remember(azkarPeriod) {
+        IslamicContentCatalog.azkarForPeriod(azkarPeriod).first()
+    }
+
     GlassCard(modifier = Modifier.fillMaxWidth().testTag("widget_azkar_notes"), isHighlighted = isHighlighted) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(OfoqIcons.Bell, contentDescription = strings.azkarAndNotes, tint = AccentEmerald)
-                Text(text = strings.azkarAndNotes, style = MaterialTheme.typography.titleLarge, color = Color.White)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(OfoqIcons.Bell, contentDescription = strings.azkarAndNotes, tint = AccentEmerald)
+                    Text(text = strings.azkarAndNotes, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                }
+                val audioLbl = if (isSpiritualAudioPlaying) {
+                    if (strings.isArabic) "إيقاف الصوت" else "Stop"
+                } else {
+                    if (strings.isArabic) "استماع" else "Listen"
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isSpiritualAudioPlaying) AccentAmber.copy(alpha = 0.25f) else AccentEmerald.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, if (isSpiritualAudioPlaying) AccentAmber else AccentEmerald),
+                    modifier = Modifier
+                        .tvFocusFrame(
+                            label = audioLbl,
+                            shape = RoundedCornerShape(50),
+                            onClick = if (isSpiritualAudioPlaying) onStopSpiritualAudio else onPlayAzkar
+                        )
+                        .testTag("home_azkar_audio_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSpiritualAudioPlaying) OfoqIcons.VolumeOff else OfoqIcons.VolumeUp,
+                            contentDescription = audioLbl,
+                            tint = if (isSpiritualAudioPlaying) AccentAmber else AccentEmerald,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = audioLbl,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isSpiritualAudioPlaying) AccentAmber else AccentEmerald
+                        )
+                    }
+                }
             }
 
-            notes.take(3).forEach { note ->
+            if (autoMorningEveningAzkar) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AccentAmber.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = periodLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AccentAmber
+                            )
+                            Text(
+                                text = featuredZikr.repeatHintAr,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Text(
+                            text = if (strings.isArabic) featuredZikr.textAr else featuredZikr.textEn,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            notes.take(2).forEach { note ->
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color.White.copy(alpha = 0.06f),

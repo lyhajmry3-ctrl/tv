@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Activity
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -58,7 +59,9 @@ import com.example.ui.theme.OfoqTvTheme
 import com.example.ui.tv.TvAppsScreen
 import com.example.ui.tv.TvCinematicScreensaver
 import com.example.ui.tv.TvHomeScreen
+import com.example.ui.tv.TvKhushuPrayerOverlay
 import com.example.ui.tv.TvMediaGalleryScreen
+import com.example.ui.tv.TvNightDimScrim
 import com.example.ui.tv.TvSettingsScreen
 import com.example.ui.tv.TvWebHubScreen
 import com.example.ui.viewmodel.AppMode
@@ -84,6 +87,12 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check with launch intent before any UI or ViewModel creation.
         configureAppCheck(this, intent)
 
+        // Ensure Android TV wakes cleanly directly into Ofoq TV without black/lock-screen stalls
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+
         enableEdgeToEdge()
 
         ofoqViewModel = ViewModelProvider(this)[OfoqViewModel::class.java]
@@ -98,6 +107,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        MouseControlBus.markOriginalOsEscape(false)
         if (::ofoqViewModel.isInitialized) {
             ofoqViewModel.isActivityInForeground = true
             ofoqViewModel.registerUserInteraction()
@@ -316,23 +326,34 @@ private fun OfoqRootApp(
     val focusedElementLabel by viewModel.focusedElementLabel.collectAsStateWithLifecycle()
     val sleepTimerRemainingSec by viewModel.sleepTimerRemainingSec.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val activePrayerAlert by viewModel.activePrayerAlert.collectAsStateWithLifecycle()
+    val currentAzkarPeriod by viewModel.currentAzkarPeriod.collectAsStateWithLifecycle()
+    val isSpiritualAudioPlaying by viewModel.isSpiritualAudioPlaying.collectAsStateWithLifecycle()
+    val effectiveNightDimAlpha by viewModel.effectiveNightDimAlpha.collectAsStateWithLifecycle()
 
     var pendingPinGate by remember { mutableStateOf<PendingPinGate?>(null) }
 
-    LaunchedEffect(pendingPinGate) {
-        viewModel.isModalOverlayOpen = pendingPinGate != null
-        if (pendingPinGate != null) viewModel.registerUserInteraction()
+    LaunchedEffect(pendingPinGate, activePrayerAlert) {
+        viewModel.isModalOverlayOpen = pendingPinGate != null || activePrayerAlert != null
+        if (pendingPinGate != null || activePrayerAlert != null) viewModel.registerUserInteraction()
     }
 
     // CRITICAL FIX: Prevent TV on-screen keyboard from resizing/shaking the Compose window on Android TV,
-    // while keeping smooth keyboard resize behavior in Phone mode!
-    LaunchedEffect(appMode) {
+    // AND keep screen active in TV mode when Screensaver Guard is enabled so the old factory screensaver never interrupts Ofoq TV!
+    LaunchedEffect(appMode, config.blockOldScreensaverAndGuardWake) {
         val softMode = if (appMode == AppMode.TV) {
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         } else {
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
         runCatching { activity.window.setSoftInputMode(softMode) }
+        runCatching {
+            if (appMode == AppMode.TV && config.blockOldScreensaverAndGuardWake) {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
     }
 
     // Bridge REAL Phone Remote D-Pad / OK / Back keys directly into MainActivity's key dispatcher!
@@ -386,10 +407,10 @@ private fun OfoqRootApp(
             pendingPinGate = PendingPinGate(
                 title = if (isAr) "النظام الأصلي محمي برقم سري" else "Original OS Locked",
                 subtitle = if (isAr) "أدخل الرقم السري للتبديل إلى نظام التلفاز الأصلي" else "Enter PIN to switch to original TV OS",
-                onAuthorized = { viewModel.deviceBridge.switchToOriginalLauncher() }
+                onAuthorized = { viewModel.returnToOriginalTvSystemSafely() }
             )
         } else {
-            viewModel.deviceBridge.switchToOriginalLauncher()
+            viewModel.returnToOriginalTvSystemSafely()
         }
     }
 
@@ -488,6 +509,10 @@ private fun OfoqRootApp(
                             isVpnConnected = isVpnConnected,
                             vpnActiveDns = vpnActiveDns,
                             sleepTimerRemainingSec = sleepTimerRemainingSec,
+                            currentAzkarPeriod = currentAzkarPeriod,
+                            isSpiritualAudioPlaying = isSpiritualAudioPlaying,
+                            onPlayAzkar = { viewModel.playCurrentAzkar() },
+                            onStopSpiritualAudio = viewModel::stopSpiritualAudio,
                             onNavigateScreen = guardedNavigateScreen,
                             onSwitchAppMode = viewModel::setAppMode,
                             onLaunchApp = guardedLaunchApp,
@@ -555,6 +580,7 @@ private fun OfoqRootApp(
                             updateState = updateState,
                             currentVersionName = viewModel.appUpdater.currentVersionName(),
                             currentBuildCode = viewModel.appUpdater.currentVersionCode(),
+                            installedCertShort = remember { viewModel.appUpdater.installedSigningFingerprintShort() },
                             onBack = { viewModel.setTvScreen(TvScreen.HOME) },
                             onSetLanguage = viewModel::setLanguage,
                             onSetWallpaper = viewModel::setWallpaper,
@@ -570,6 +596,7 @@ private fun OfoqRootApp(
                             onSetAutoCheckUpdates = viewModel::setAutoCheckUpdates,
                             onCheckUpdatesNow = { viewModel.checkForAppUpdates(silentIfUpToDate = false) },
                             onDownloadInstallUpdate = viewModel::downloadAndInstallUpdate,
+                            onUninstallForMigration = viewModel::openSafeUninstallForMigration,
                             onSetCity = viewModel::setPrayerCity,
                             onSetCalcMethod = viewModel::setCalculationMethod,
                             onSetHijriOffset = viewModel::setHijriOffset,
@@ -599,6 +626,25 @@ private fun OfoqRootApp(
                             },
                             onPreviewScreensaver = { viewModel.setAmbientMode(true) },
                             onOpenDreamSettings = { viewModel.deviceBridge.openDreamSettings() },
+                            isSpiritualAudioPlaying = isSpiritualAudioPlaying,
+                            onUpdateSpiritualSettings = { guardWake, adhanOn, preMins, khushu, floatOverlay, autoDim, manualDim, dimStr, autoAzkar, azkarVoice ->
+                                viewModel.updateSpiritualAndComfortSettings(
+                                    blockOldScreensaverAndGuardWake = guardWake,
+                                    adhanAlertEnabled = adhanOn,
+                                    preAdhanReminderMinutes = preMins,
+                                    khushuAutoDuckEnabled = khushu,
+                                    floatingAdhanOverlayEnabled = floatOverlay,
+                                    autoNightDimEnabled = autoDim,
+                                    manualNightDimActive = manualDim,
+                                    nightDimStrength = dimStr,
+                                    autoMorningEveningAzkar = autoAzkar,
+                                    azkarVoiceEnabled = azkarVoice
+                                )
+                            },
+                            onTestPreAdhan = viewModel::triggerTestPreAdhan,
+                            onTestAdhan = viewModel::triggerTestAdhan,
+                            onPlayCurrentAzkar = { viewModel.playCurrentAzkar() },
+                            onStopSpiritualAudio = viewModel::stopSpiritualAudio,
                             onOpenSystemSettings = { action -> viewModel.deviceBridge.openSystemSettings(action) },
                             onReturnOriginalOs = guardedReturnOriginalOs,
                             onOpenHomeChooser = requestSetDefaultHome,
@@ -694,6 +740,20 @@ private fun OfoqRootApp(
                         cursorY = activity.inAppCursorY.floatValue,
                         clickFlashMs = activity.inAppClickFlashMs.longValue
                     )
+                }
+
+                // Khushu Fullscreen Adhan Overlay & Floating Pre-Adhan / Azkar Banner
+                if (appMode == AppMode.TV) {
+                    TvKhushuPrayerOverlay(
+                        alert = activePrayerAlert,
+                        isAudioPlaying = isSpiritualAudioPlaying,
+                        onDismiss = viewModel::dismissActivePrayerAlert
+                    )
+                }
+
+                // In-App Room-Friendly Night Comfort Dimming (rendered locally when Accessibility global filter isn't active)
+                if (appMode == AppMode.TV && !isMouseServiceRunning) {
+                    TvNightDimScrim(alpha = effectiveNightDimAlpha)
                 }
             }
         }

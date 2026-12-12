@@ -57,6 +57,21 @@ data class TvDashboardConfig(
     val lockOriginalOsWithPin: Boolean = true,
     // Launcher Persistence & Auto-Boot
     val autoLaunchOnBoot: Boolean = true,
+    val blockOldScreensaverAndGuardWake: Boolean = true,
+    // Adhan, 10-Min Pre-Adhan Reminder, Khushu Mode & Over-App Floating Alert
+    val adhanAlertEnabled: Boolean = true,
+    val preAdhanReminderMinutes: Int = 10,
+    val khushuAutoDuckEnabled: Boolean = true,
+    val floatingAdhanOverlayEnabled: Boolean = true,
+    // Automatic Room-Friendly Night Dimming
+    val autoNightDimEnabled: Boolean = false,
+    val manualNightDimActive: Boolean = false,
+    val nightDimStartHour: Int = 22,
+    val nightDimEndHour: Int = 5,
+    val nightDimStrength: Int = 2, // 1=Light, 2=Medium, 3=Deep
+    // Automatic Morning & Evening Azkar (Visual + Spoken)
+    val autoMorningEveningAzkar: Boolean = true,
+    val azkarVoiceEnabled: Boolean = true,
     // In-App GitHub Releases Auto-Updater
     val githubUpdateRepo: String = "",
     val autoCheckUpdates: Boolean = true,

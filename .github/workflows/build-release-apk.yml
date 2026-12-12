@@ -78,7 +78,7 @@ jobs:
             base64 --decode --ignore-garbage debug.keystore.base64 > debug.keystore
           fi
 
-      - name: Prepare Release Keystore (Secrets or Zero-Friction Auto Key)
+      - name: Prepare Permanent Zero-Drift Release Keystore
         shell: bash
         env:
           SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -86,50 +86,100 @@ jobs:
           SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          SIGNING_BRANCH="ofoq-signing-key"
+          TEMP_PASS="ofoqtv_auto_sign_2026"
+          echo "::add-mask::${TEMP_PASS}"
           rm -f "$KEYSTORE_FILE"
+
           if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_PASS" ]; then
             echo "Using permanent Release Keystore from GitHub Secrets."
             echo "$SECRET_KEYSTORE_B64" | base64 --decode --ignore-garbage > "$KEYSTORE_FILE"
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${SECRET_STORE_PASS}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${SECRET_KEY_PASS}" >> "$GITHUB_ENV"
-            echo "SIGNING_MODE=permanent" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=permanent-secret" >> "$GITHUB_ENV"
           else
-            TEMP_PASS="ofoqtv_auto_sign_2026"
-            echo "::add-mask::${TEMP_PASS}"
-            if [ -f "debug.keystore" ]; then
-              echo "Converting stable repository keystore to upload keystore so GitHub auto-updates install in-place cleanly..."
-              keytool -importkeystore -noprompt \
-                -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
-                -destkeystore "$KEYSTORE_FILE" -deststoretype PKCS12 -deststorepass "$TEMP_PASS" -destalias upload -destkeypass "$TEMP_PASS"
-              echo "SIGNING_MODE=stable-repo-key" >> "$GITHUB_ENV"
+            # Priority 2: Reuse the permanent keystore stored on dedicated orphan branch `ofoq-signing-key`
+            # This guarantees EVERY future release has the EXACT SAME SHA-256 certificate even if
+            # `debug.keystore.base64` is missing or regenerated when pushing from AI Studio.
+            if git fetch --depth=1 origin "${SIGNING_BRANCH}" 2>/dev/null && \
+               git show "FETCH_HEAD:ofoq-release-key.p12.b64" > "${GITHUB_WORKSPACE}/_fetched_key.b64" 2>/dev/null && \
+               [ -s "${GITHUB_WORKSPACE}/_fetched_key.b64" ]; then
+              echo "Restoring permanent signing keystore from branch '${SIGNING_BRANCH}'..."
+              base64 --decode --ignore-garbage "${GITHUB_WORKSPACE}/_fetched_key.b64" > "$KEYSTORE_FILE"
+              rm -f "${GITHUB_WORKSPACE}/_fetched_key.b64"
+              echo "SIGNING_MODE=permanent-branch-key" >> "$GITHUB_ENV"
             else
-              echo "Generating temporary release upload keystore..."
-              keytool -genkeypair -v \
-                -keystore "$KEYSTORE_FILE" \
-                -storetype PKCS12 \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -alias upload \
-                -storepass "$TEMP_PASS" \
-                -keypass "$TEMP_PASS" \
-                -dname "CN=Ofoq TV, OU=TV, O=Ofoq, L=Riyadh, S=Riyadh, C=SA"
-              echo "SIGNING_MODE=auto" >> "$GITHUB_ENV"
+              rm -f "${GITHUB_WORKSPACE}/_fetched_key.b64"
+              if [ -f "debug.keystore" ]; then
+                echo "Seeding permanent signing keystore from repository debug.keystore..."
+                keytool -importkeystore -noprompt \
+                  -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
+                  -destkeystore "$KEYSTORE_FILE" -deststoretype PKCS12 -deststorepass "$TEMP_PASS" -destalias upload -destkeypass "$TEMP_PASS"
+                echo "SIGNING_MODE=permanent-seeded-repo-key" >> "$GITHUB_ENV"
+              else
+                echo "Generating permanent Ofoq TV signing keystore once..."
+                keytool -genkeypair -v \
+                  -keystore "$KEYSTORE_FILE" \
+                  -storetype PKCS12 \
+                  -keyalg RSA \
+                  -keysize 2048 \
+                  -validity 10000 \
+                  -alias upload \
+                  -storepass "$TEMP_PASS" \
+                  -keypass "$TEMP_PASS" \
+                  -dname "CN=Ofoq TV, OU=TV, O=Ofoq, L=Riyadh, S=Riyadh, C=SA"
+                echo "SIGNING_MODE=permanent-created-branch-key" >> "$GITHUB_ENV"
+              fi
+
+              # Persist this keystore onto the dedicated orphan branch (never touches main/master)
+              TMP_KEY_REPO=$(mktemp -d)
+              (
+                cd "$TMP_KEY_REPO"
+                git init -q
+                git config user.name "Ofoq TV Release Bot"
+                git config user.email "actions@users.noreply.github.com"
+                git checkout -q --orphan "${SIGNING_BRANCH}"
+                base64 "$KEYSTORE_FILE" > ofoq-release-key.p12.b64
+                git add ofoq-release-key.p12.b64
+                git commit -q -m "chore: persist permanent Ofoq TV APK signing key for in-place updates"
+                REMOTE_URL=$(git -C "$GITHUB_WORKSPACE" remote get-url origin)
+                git remote add origin "$REMOTE_URL"
+                # Copy auth header config from main checkout so GITHUB_TOKEN works seamlessly
+                AUTH_HEADER=$(git -C "$GITHUB_WORKSPACE" config --get http.https://github.com/.extraheader || true)
+                if [ -n "$AUTH_HEADER" ]; then
+                  git config http.https://github.com/.extraheader "$AUTH_HEADER"
+                fi
+                git push -q origin "HEAD:refs/heads/${SIGNING_BRANCH}" && \
+                  echo "Successfully persisted permanent signing keystore to '${SIGNING_BRANCH}'." || \
+                  echo "::warning::Could not push '${SIGNING_BRANCH}' branch; future runs will rely on debug.keystore.base64 or GitHub Secrets."
+              )
+              rm -rf "$TMP_KEY_REPO"
             fi
+
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Minified Release APK (R8 + Shrink Resources)
-        shell: bash
-        env:
-          OFOQ_VERSION_CODE: ${{ github.run_number }}
-          OFOQ_VERSION_NAME: 1.0.${{ github.run_number }}
-        run: ./gradlew :app:assembleRelease -x lintVitalRelease --no-daemon --stacktrace
+          CERT_SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "${SECRET_STORE_PASS:-$TEMP_PASS}" -alias upload 2>/dev/null | grep -m1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//' || echo "unknown")
+          echo "CERT_SHA256=${CERT_SHA256}" >> "$GITHUB_ENV"
+          echo "Active APK Signing Certificate SHA-256: ${CERT_SHA256}"
 
-      - name: Prepare Release APK output & measure size
+      - name: Compute Monotonic Version Code & Build Minified Release APK
+        id: build_apk
+        shell: bash
+        run: |
+          # Unix minutes fits comfortably in signed 32-bit Int and ALWAYS increases across repos/rebuilds
+          BUILD_CODE=$(( $(date -u +%s) / 60 ))
+          echo "build_code=${BUILD_CODE}" >> "$GITHUB_OUTPUT"
+          echo "OFOQ_VERSION_CODE=${BUILD_CODE}" >> "$GITHUB_ENV"
+          echo "OFOQ_VERSION_NAME=1.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          echo "Building Ofoq TV versionName=1.0.${GITHUB_RUN_NUMBER}, versionCode=${BUILD_CODE}"
+          OFOQ_VERSION_CODE="${BUILD_CODE}" OFOQ_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}" \
+            ./gradlew :app:assembleRelease -x lintVitalRelease --no-daemon --stacktrace
+
+      - name: Re-sign APK with Universal v1+v2 Schemes, Verify & Measure Size
         id: apk_info
         shell: bash
         run: |
@@ -146,12 +196,35 @@ jobs:
           APK_OUT="dist/OfoqTV-Release.apk"
           cp "$APK_SRC" "$APK_OUT"
 
+          # Locate apksigner to ensure BOTH v1 (JAR) + v2 (APK Signature Scheme v2) are present.
+          # Many Chinese Android TV ROMs show "Could not open package / تعذر فتح الحزمة" if v1 JAR signature is absent.
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            echo "Signing APK with universal v1 + v2 schemes using: $APKSIGNER"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias upload \
+              --ks-pass "env:STORE_PASSWORD" \
+              --key-pass "env:KEY_PASSWORD" \
+              --min-sdk-version 21 \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled false \
+              --out "$APK_OUT" \
+              "$APK_OUT"
+
+            echo "Verifying signed APK (v1 + v2)..."
+            "$APKSIGNER" verify --min-sdk-version 21 --verbose --print-certs "$APK_OUT"
+          else
+            echo "::warning::apksigner not found; using Gradle default APK signature."
+          fi
+
           SIZE_BYTES=$(stat -c%s "$APK_OUT")
           SIZE_MB=$(awk "BEGIN {printf \"%.2f\", ${SIZE_BYTES}/1048576}")
 
           TAG_NAME="${{ github.event.inputs.release_tag }}"
           if [ -z "$TAG_NAME" ]; then
-            TAG_NAME="v1.0-build.${GITHUB_RUN_NUMBER}"
+            TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}-build.${{ steps.build_apk.outputs.build_code }}"
           fi
 
           echo "apk_path=${APK_OUT}" >> "$GITHUB_OUTPUT"
@@ -164,7 +237,9 @@ jobs:
             echo "- **اسم الملف:** \`OfoqTV-Release.apk\`"
             echo "- **الحجم النهائي المضغوط (R8):** \`${SIZE_MB} MB\`"
             echo "- **الإصدار (Tag):** \`${TAG_NAME}\`"
-            echo "- **نوع التوقيع:** \`${SIGNING_MODE}\`"
+            echo "- **رقم البناء (versionCode):** \`${{ steps.build_apk.outputs.build_code }}\`"
+            echo "- **نوع التوقيع:** \`${SIGNING_MODE}\` (v1 + v2 متوافق مع التلفاز الصيني والهواتف)"
+            echo "- **بصمة التوقيع (SHA-256):** \`${CERT_SHA256}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Release APK as Workflow Artifact
@@ -186,6 +261,9 @@ jobs:
 
             - **الملف الجاهز للتثبيت:** `OfoqTV-Release.apk`
             - **الحجم بعد ضغط R8 وتقليص الموارد:** `${{ steps.apk_info.outputs.apk_size_mb }} MB`
-            - **يدعم:** التلفاز الصيني / Android TV + وضع التحكم من الهاتف + شاشة التوقف السينمائية + الفأرة الافتراضية + VPN + مزامنة GPS بدون خدمات جوجل.
+            - **رقم البناء (`versionCode`):** `${{ steps.build_apk.outputs.build_code }}`
+            - **التوقيع الثابت (`v1 + v2`):** `${{ env.SIGNING_MODE }}`
+            - **بصمة الشهادة (`SHA-256`):** `${{ env.CERT_SHA256 }}`
+            - **يدعم:** التلفاز الصيني / Android TV + وضع التحكم من الهاتف + التحديث المباشر بدون حذف النسخة القديمة.
 
-            > **طريقة التثبيت:** حمّل ملف `OfoqTV-Release.apk` من قسم **Assets** بالأسفل وثبّته مباشرة على التلفاز والهاتف.
+            > **ملاحظة:** إذا كنت تستخدم نسخة قديمة موقّعة بمفتاح مختلف قبل التحديث، قم بحذف النسخة القديمة **مرة واحدة فقط** ثم ثبّت هذا الإصدار، وبعدها ستتحدث جميع الإصدارات المستقبلية تلقائياً فوق التطبيق الحالي بدون أي تعارض.

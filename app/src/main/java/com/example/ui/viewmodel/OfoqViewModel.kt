@@ -19,24 +19,32 @@ import com.example.data.local.PairedTvEntity
 import com.example.data.local.SharedMediaEntity
 import com.example.data.local.TvDashboardConfig
 import com.example.data.local.WidgetConfigEntity
+import com.example.domain.ActivePrayerAlert
+import com.example.domain.AdhanAudioPlayer
 import com.example.domain.ApkInstallResult
 import com.example.domain.AppUpdateState
+import com.example.domain.AzkarPeriod
 import com.example.domain.DeviceBridge
 import com.example.domain.DeviceTelemetry
 import com.example.domain.HomeSetupResult
 import com.example.domain.InstalledAppInfo
+import com.example.domain.IslamicContentCatalog
 import com.example.domain.OfoqAppUpdater
 import com.example.domain.OfoqScreensaverImageLoader
 import com.example.domain.PhoneLocationTimeSync
+import com.example.domain.PrayerAlertKind
 import com.example.domain.PrayerSchedule
 import com.example.domain.PrayerTimeEngine
 import com.example.domain.WeatherFetcher
+import java.util.Calendar
 import com.example.network.DiscoveredTv
 import com.example.network.OFOQ_LAN_PORT
 import com.example.network.PhoneLanClient
 import com.example.network.ReceivedFilePayload
 import com.example.network.RemoteTvSnapshot
 import com.example.network.TvLanServer
+import com.example.service.AppInstallEvent
+import com.example.service.AppInstallEventBus
 import com.example.service.MouseActionEvent
 import com.example.service.MouseControlBus
 import com.example.service.OfoqVpnService
@@ -94,6 +102,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     val deviceBridge = DeviceBridge(application)
     val phoneLocationSync = PhoneLocationTimeSync(application)
     val appUpdater = OfoqAppUpdater(application)
+    private val adhanAudioPlayer = AdhanAudioPlayer(application)
     private val weatherFetcher = WeatherFetcher()
     private val phoneLanClient = PhoneLanClient(application)
     private val geminiDirector = GeminiTvDirector(application)
@@ -151,6 +160,21 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         PrayerTimeEngine.calculateToday("riyadh", "UMM_AL_QURA", 0)
     )
     val prayerSchedule: StateFlow<PrayerSchedule> = _prayerSchedule.asStateFlow()
+
+    private val _activePrayerAlert = MutableStateFlow<ActivePrayerAlert?>(null)
+    val activePrayerAlert: StateFlow<ActivePrayerAlert?> = _activePrayerAlert.asStateFlow()
+
+    private val _currentAzkarPeriod = MutableStateFlow(AzkarPeriod.GENERAL)
+    val currentAzkarPeriod: StateFlow<AzkarPeriod> = _currentAzkarPeriod.asStateFlow()
+
+    val isSpiritualAudioPlaying: StateFlow<Boolean> = adhanAudioPlayer.isSpeaking
+
+    private val _effectiveNightDimAlpha = MutableStateFlow(0f)
+    val effectiveNightDimAlpha: StateFlow<Float> = _effectiveNightDimAlpha.asStateFlow()
+
+    // Prevents firing the same pre-Adhan / Adhan / Azkar trigger twice on the same day
+    private val firedDailyAlertKeys = mutableSetOf<String>()
+    private var alertAutoDismissJob: Job? = null
 
     private val _tvBannerMessage = MutableStateFlow<String?>(null)
     val tvBannerMessage: StateFlow<String?> = _tvBannerMessage.asStateFlow()
@@ -269,16 +293,60 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                     context = getApplication()
                 )
                 MouseControlBus.saveAutoLaunchOnBoot(getApplication(), cfg.autoLaunchOnBoot)
+                MouseControlBus.saveWakeAndScreensaverGuard(getApplication(), cfg.blockOldScreensaverAndGuardWake)
+                recomputeNightDimming(cfg, System.currentTimeMillis() + cfg.clockOffsetMs)
             }
         }
 
-        // Live clock + prayer countdown ticker (incorporating phone-synced clock drift offset!)
+        // Observe Android PackageInstaller.Session installation callbacks for TV & Phone updates
+        viewModelScope.launch {
+            AppInstallEventBus.events.collect { event ->
+                val isAr = config.value.languageCode == "ar"
+                when (event) {
+                    AppInstallEvent.PendingUserConfirmation -> {
+                        showBanner(
+                            if (isAr) "✓ اختر (تحديث / تثبيت) من نافذة النظام لإكمال التحديث."
+                            else "✓ Tap Update / Install in the system prompt to finish."
+                        )
+                    }
+                    AppInstallEvent.Success -> {
+                        showBanner(
+                            if (isAr) "✓ تم تثبيت التحديث بنجاح!"
+                            else "✓ Update installed successfully!"
+                        )
+                    }
+                    is AppInstallEvent.SignatureConflict -> {
+                        _updateState.value = AppUpdateState.Error(
+                            if (isAr) {
+                                "تعارض توقيع الحزمة (لمرة واحدة فقط): النسخة القديمة المثبتة موقّعة بمفتاح مختلف عن المفتاح الثابت الجديد. احذف النسخة القديمة مرة واحدة فقط ثم ثبّت الجديدة، وبعدها ستعمل التحديثات تلقائياً بدون حذف أبداً."
+                            } else {
+                                "One-time signature conflict: the old installed app used a different key. Uninstall it once, install this release, and all future updates will install in-place."
+                            }
+                        )
+                    }
+                    is AppInstallEvent.Failed -> {
+                        if (!event.rawMessage.equals("USER_CANCELLED", ignoreCase = true)) {
+                            _updateState.value = AppUpdateState.Error(
+                                if (isAr) "تعذر إكمال التثبيت (${event.rawMessage.ifBlank { "رمز ${event.statusCode}" }})"
+                                else "Install failed (${event.rawMessage.ifBlank { "code ${event.statusCode}" }})"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live clock + prayer countdown + Adhan/Pre-Adhan/Azkar/NightDim scheduler (incorporating phone-synced clock offset!)
         viewModelScope.launch {
             while (isActive) {
                 val cfg = config.value
                 val effectiveNow = System.currentTimeMillis() + cfg.clockOffsetMs
+                val schedule = calculatePrayerForConfig(cfg, effectiveNow)
                 _nowMillis.value = effectiveNow
-                _prayerSchedule.value = calculatePrayerForConfig(cfg, effectiveNow)
+                _prayerSchedule.value = schedule
+                _currentAzkarPeriod.value = IslamicContentCatalog.resolveAzkarPeriod(schedule, effectiveNow)
+                recomputeNightDimming(cfg, effectiveNow)
+                evaluatePrayerAndAzkarAlerts(cfg, schedule, effectiveNow)
                 delay(15_000L)
             }
         }
@@ -464,7 +532,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 _updateState.value = progress
             }
             _updateState.value = result
-            if (result is AppUpdateState.ReadyToInstall) {
+            if (result is AppUpdateState.ReadyToInstall && !result.signatureMismatch) {
                 installReadyUpdate()
             }
         }
@@ -474,25 +542,33 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         registerUserInteraction()
         val ready = _updateState.value as? AppUpdateState.ReadyToInstall ?: return
         val isAr = config.value.languageCode == "ar"
-        when (appUpdater.installDownloadedApk(ready.apkFilePath)) {
-            ApkInstallResult.LAUNCHED_INSTALLER -> {
-                showBanner(
-                    if (isAr) "✓ جاري فتح مثبّت التحديث (${ready.latestTag})..."
-                    else "✓ Launching update installer (${ready.latestTag})..."
-                )
-            }
-            ApkInstallResult.NEEDS_PERMISSION -> {
-                showBanner(
-                    if (isAr) "فعّل خيار (السماح بتثبيت التطبيقات من هذا المصدر) ثم اضغط تثبيت مرة أخرى."
-                    else "Allow installing unknown apps for Ofoq TV, then press Install again."
-                )
-            }
-            ApkInstallResult.FAILED -> {
-                _updateState.value = AppUpdateState.Error(
-                    if (isAr) "تعذر فتح مثبّت التحديث." else "Could not open APK installer."
-                )
+        viewModelScope.launch {
+            when (appUpdater.installDownloadedApk(ready.apkFilePath)) {
+                ApkInstallResult.LAUNCHED_SESSION,
+                ApkInstallResult.LAUNCHED_INTENT_FALLBACK -> {
+                    showBanner(
+                        if (isAr) "✓ جاري فتح مثبّت التحديث (${ready.latestTag})..."
+                        else "✓ Launching update installer (${ready.latestTag})..."
+                    )
+                }
+                ApkInstallResult.NEEDS_PERMISSION -> {
+                    showBanner(
+                        if (isAr) "فعّل خيار (السماح بتثبيت التطبيقات من هذا المصدر) ثم اضغط تثبيت مرة أخرى."
+                        else "Allow installing unknown apps for Ofoq TV, then press Install again."
+                    )
+                }
+                ApkInstallResult.FAILED -> {
+                    _updateState.value = AppUpdateState.Error(
+                        if (isAr) "تعذر فتح مثبّت التحديث." else "Could not open APK installer."
+                    )
+                }
             }
         }
+    }
+
+    fun openSafeUninstallForMigration() {
+        registerUserInteraction()
+        appUpdater.openSafeUninstallDialog()
     }
 
     fun updateScreensaverConfig(
@@ -631,7 +707,323 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateSpiritualAndComfortSettings(
+        blockOldScreensaverAndGuardWake: Boolean? = null,
+        adhanAlertEnabled: Boolean? = null,
+        preAdhanReminderMinutes: Int? = null,
+        khushuAutoDuckEnabled: Boolean? = null,
+        floatingAdhanOverlayEnabled: Boolean? = null,
+        autoNightDimEnabled: Boolean? = null,
+        manualNightDimActive: Boolean? = null,
+        nightDimStartHour: Int? = null,
+        nightDimEndHour: Int? = null,
+        nightDimStrength: Int? = null,
+        autoMorningEveningAzkar: Boolean? = null,
+        azkarVoiceEnabled: Boolean? = null
+    ) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            repository.updateConfig { cur ->
+                cur.copy(
+                    blockOldScreensaverAndGuardWake = blockOldScreensaverAndGuardWake ?: cur.blockOldScreensaverAndGuardWake,
+                    adhanAlertEnabled = adhanAlertEnabled ?: cur.adhanAlertEnabled,
+                    preAdhanReminderMinutes = (preAdhanReminderMinutes ?: cur.preAdhanReminderMinutes).coerceIn(0, 30),
+                    khushuAutoDuckEnabled = khushuAutoDuckEnabled ?: cur.khushuAutoDuckEnabled,
+                    floatingAdhanOverlayEnabled = floatingAdhanOverlayEnabled ?: cur.floatingAdhanOverlayEnabled,
+                    autoNightDimEnabled = autoNightDimEnabled ?: cur.autoNightDimEnabled,
+                    manualNightDimActive = manualNightDimActive ?: cur.manualNightDimActive,
+                    nightDimStartHour = (nightDimStartHour ?: cur.nightDimStartHour).coerceIn(0, 23),
+                    nightDimEndHour = (nightDimEndHour ?: cur.nightDimEndHour).coerceIn(0, 23),
+                    nightDimStrength = (nightDimStrength ?: cur.nightDimStrength).coerceIn(1, 3),
+                    autoMorningEveningAzkar = autoMorningEveningAzkar ?: cur.autoMorningEveningAzkar,
+                    azkarVoiceEnabled = azkarVoiceEnabled ?: cur.azkarVoiceEnabled
+                )
+            }
+            val updated = repository.getConfig()
+            MouseControlBus.saveWakeAndScreensaverGuard(getApplication(), updated.blockOldScreensaverAndGuardWake)
+            recomputeNightDimming(updated, System.currentTimeMillis() + updated.clockOffsetMs)
+        }
+    }
+
+    fun toggleManualNightDim() {
+        val cur = config.value.manualNightDimActive
+        updateSpiritualAndComfortSettings(manualNightDimActive = !cur)
+        val isAr = config.value.languageCode == "ar"
+        showBanner(
+            if (!cur) {
+                if (isAr) "🌙 تم تفعيل التعتيم الليلي المريح للعين" else "🌙 Eye-comfort night dimming enabled"
+            } else {
+                if (isAr) "☀️ تم إيقاف التعتيم الليلي" else "☀️ Night dimming turned off"
+            }
+        )
+    }
+
+    fun triggerTestPreAdhan() {
+        registerUserInteraction()
+        val cfg = config.value
+        val next = _prayerSchedule.value.nextPrayer
+        val mins = cfg.preAdhanReminderMinutes.takeIf { it > 0 } ?: 10
+        firePreAdhanAlert(
+            prayerId = next.id,
+            prayerNameAr = next.nameAr,
+            prayerNameEn = next.nameEn,
+            minutesBefore = mins,
+            cfg = cfg
+        )
+    }
+
+    fun triggerTestAdhan() {
+        registerUserInteraction()
+        val cfg = config.value
+        val next = _prayerSchedule.value.nextPrayer
+        fireFullAdhanAlert(
+            prayerId = next.id,
+            prayerNameAr = next.nameAr,
+            prayerNameEn = next.nameEn,
+            cfg = cfg
+        )
+    }
+
+    fun playCurrentAzkar(forcedPeriod: AzkarPeriod? = null) {
+        registerUserInteraction()
+        val cfg = config.value
+        val period = forcedPeriod ?: _currentAzkarPeriod.value
+        val titleAr = when (period) {
+            AzkarPeriod.MORNING -> "أذكار الصباح"
+            AzkarPeriod.EVENING -> "أذكار المساء"
+            AzkarPeriod.GENERAL -> "أذكار وطمأنينة"
+        }
+        val titleEn = when (period) {
+            AzkarPeriod.MORNING -> "Morning Azkar"
+            AzkarPeriod.EVENING -> "Evening Azkar"
+            AzkarPeriod.GENERAL -> "Daily Remembrance"
+        }
+        val firstZikr = IslamicContentCatalog.azkarForPeriod(period).first()
+        adhanAudioPlayer.playAzkarRecitation(
+            period = period,
+            duckMediaAudio = cfg.khushuAutoDuckEnabled
+        )
+        showAlertOverlay(
+            alert = ActivePrayerAlert(
+                kind = PrayerAlertKind.AZKAR,
+                prayerId = period.name.lowercase(),
+                titleAr = "📿 $titleAr",
+                titleEn = "📿 $titleEn",
+                subtitleAr = firstZikr.titleAr,
+                subtitleEn = titleEn,
+                duaaAr = firstZikr.textAr,
+                duaaEn = firstZikr.textEn
+            ),
+            autoDismissMs = 35_000L,
+            showOverExternalApps = cfg.floatingAdhanOverlayEnabled && !isActivityInForeground
+        )
+    }
+
+    fun stopSpiritualAudio() {
+        registerUserInteraction()
+        adhanAudioPlayer.stopAll()
+        dismissActivePrayerAlert()
+    }
+
+    fun dismissActivePrayerAlert() {
+        registerUserInteraction()
+        alertAutoDismissJob?.cancel()
+        alertAutoDismissJob = null
+        _activePrayerAlert.value = null
+        adhanAudioPlayer.stopAll()
+        MouseControlBus.dispatch(MouseActionEvent.HideFloatingPrayerBanner)
+    }
+
+    fun returnToOriginalTvSystemSafely() {
+        registerUserInteraction()
+        MouseControlBus.markOriginalOsEscape(true)
+        deviceBridge.switchToOriginalLauncher()
+    }
+
+    private fun recomputeNightDimming(cfg: TvDashboardConfig, nowMs: Long) {
+        val scheduledActive = cfg.autoNightDimEnabled &&
+            IslamicContentCatalog.isNightDimWindowActive(nowMs, cfg.nightDimStartHour, cfg.nightDimEndHour)
+        val active = _appMode.value == AppMode.TV && (cfg.manualNightDimActive || scheduledActive)
+        val alpha = if (active) IslamicContentCatalog.nightDimAlphaForStrength(cfg.nightDimStrength) else 0f
+        _effectiveNightDimAlpha.value = alpha
+        if (MouseControlBus.isServiceRunning.value) {
+            MouseControlBus.dispatch(MouseActionEvent.SetGlobalNightDim(active = active, alpha = alpha))
+        }
+    }
+
+    private fun evaluatePrayerAndAzkarAlerts(
+        cfg: TvDashboardConfig,
+        schedule: PrayerSchedule,
+        effectiveNowMs: Long
+    ) {
+        if (_appMode.value != AppMode.TV) return
+        val cal = Calendar.getInstance().apply { timeInMillis = effectiveNowMs }
+        val dayKey = "${cal.get(Calendar.YEAR)}_${cal.get(Calendar.DAY_OF_YEAR)}"
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+
+        // Purge yesterday's keys so memory stays tiny
+        if (firedDailyAlertKeys.size > 40) {
+            firedDailyAlertKeys.removeAll { !it.startsWith(dayKey) }
+        }
+
+        val obligatoryIds = setOf("fajr", "dhuhr", "asr", "maghrib", "isha")
+        val preMins = cfg.preAdhanReminderMinutes.coerceIn(0, 30)
+
+        for (prayer in schedule.entries) {
+            if (prayer.id !in obligatoryIds) continue
+
+            // 1. Pre-Adhan Reminder (default 10 minutes before each prayer)
+            if (preMins > 0) {
+                val targetPreMin = (prayer.minutesFromMidnight - preMins + 1440) % 1440
+                val preKey = "$dayKey:${prayer.id}:pre_$preMins"
+                if (nowMin == targetPreMin && firedDailyAlertKeys.add(preKey)) {
+                    firePreAdhanAlert(
+                        prayerId = prayer.id,
+                        prayerNameAr = prayer.nameAr,
+                        prayerNameEn = prayer.nameEn,
+                        minutesBefore = preMins,
+                        cfg = cfg
+                    )
+                }
+            }
+
+            // 2. Full Adhan at exact prayer time
+            if (cfg.adhanAlertEnabled) {
+                val adhanKey = "$dayKey:${prayer.id}:adhan"
+                if (nowMin == prayer.minutesFromMidnight && firedDailyAlertKeys.add(adhanKey)) {
+                    fireFullAdhanAlert(
+                        prayerId = prayer.id,
+                        prayerNameAr = prayer.nameAr,
+                        prayerNameEn = prayer.nameEn,
+                        cfg = cfg
+                    )
+                }
+            }
+        }
+
+        // 3. Automatic Morning & Evening Azkar prompts at their daily windows
+        if (cfg.autoMorningEveningAzkar) {
+            val fajrMin = schedule.entries.firstOrNull { it.id == "fajr" }?.minutesFromMidnight ?: 300
+            val asrMin = schedule.entries.firstOrNull { it.id == "asr" }?.minutesFromMidnight ?: 930
+            val morningTriggerMin = (fajrMin + 25) % 1440
+            val eveningTriggerMin = (asrMin + 20) % 1440
+
+            val morningKey = "$dayKey:azkar_morning"
+            if (nowMin == morningTriggerMin && firedDailyAlertKeys.add(morningKey)) {
+                triggerScheduledAzkar(AzkarPeriod.MORNING, cfg)
+            }
+            val eveningKey = "$dayKey:azkar_evening"
+            if (nowMin == eveningTriggerMin && firedDailyAlertKeys.add(eveningKey)) {
+                triggerScheduledAzkar(AzkarPeriod.EVENING, cfg)
+            }
+        }
+    }
+
+    private fun firePreAdhanAlert(
+        prayerId: String,
+        prayerNameAr: String,
+        prayerNameEn: String,
+        minutesBefore: Int,
+        cfg: TvDashboardConfig
+    ) {
+        adhanAudioPlayer.playPreAdhanReminder(
+            prayerNameAr = prayerNameAr,
+            minutesBefore = minutesBefore,
+            duckMediaAudio = cfg.khushuAutoDuckEnabled
+        )
+        showAlertOverlay(
+            alert = ActivePrayerAlert(
+                kind = PrayerAlertKind.PRE_ADHAN,
+                prayerId = prayerId,
+                titleAr = "⏰ تذكير قبل الأذان — صلاة $prayerNameAr",
+                titleEn = "⏰ Pre-Adhan Reminder — $prayerNameEn",
+                subtitleAr = "متبقي $minutesBefore دقائق على أذان $prayerNameAr • حيّ على الاستعداد للصلاة",
+                subtitleEn = "$minutesBefore minutes remaining until $prayerNameEn Adhan",
+                remainingMinutes = minutesBefore
+            ),
+            autoDismissMs = 20_000L,
+            showOverExternalApps = cfg.floatingAdhanOverlayEnabled
+        )
+    }
+
+    private fun fireFullAdhanAlert(
+        prayerId: String,
+        prayerNameAr: String,
+        prayerNameEn: String,
+        cfg: TvDashboardConfig
+    ) {
+        adhanAudioPlayer.playAdhanAnnouncement(
+            prayerNameAr = prayerNameAr,
+            includeDuaaAfterAdhan = cfg.khushuAutoDuckEnabled,
+            duckMediaAudio = cfg.khushuAutoDuckEnabled
+        )
+        showAlertOverlay(
+            alert = ActivePrayerAlert(
+                kind = PrayerAlertKind.ADHAN,
+                prayerId = prayerId,
+                titleAr = "🕌 حان الآن موعد أذان $prayerNameAr",
+                titleEn = "🕌 Time for $prayerNameEn Adhan",
+                subtitleAr = "الله أكبر، الله أكبر • حيّ على الصلاة، حيّ على الفلاح",
+                subtitleEn = "Allahu Akbar • Come to Prayer, Come to Success",
+                duaaAr = IslamicContentCatalog.ADHAN_DUAA_AR,
+                duaaEn = IslamicContentCatalog.ADHAN_DUAA_EN
+            ),
+            autoDismissMs = 38_000L,
+            showOverExternalApps = cfg.floatingAdhanOverlayEnabled
+        )
+    }
+
+    private fun triggerScheduledAzkar(period: AzkarPeriod, cfg: TvDashboardConfig) {
+        if (cfg.azkarVoiceEnabled) {
+            playCurrentAzkar(period)
+        } else {
+            val isMorning = period == AzkarPeriod.MORNING
+            val first = IslamicContentCatalog.azkarForPeriod(period).first()
+            showAlertOverlay(
+                alert = ActivePrayerAlert(
+                    kind = PrayerAlertKind.AZKAR,
+                    prayerId = period.name.lowercase(),
+                    titleAr = if (isMorning) "☀️ حان وقت أذكار الصباح" else "🌇 حان وقت أذكار المساء",
+                    titleEn = if (isMorning) "☀️ Time for Morning Azkar" else "🌇 Time for Evening Azkar",
+                    subtitleAr = first.titleAr,
+                    subtitleEn = if (isMorning) "Morning Remembrance" else "Evening Remembrance",
+                    duaaAr = first.textAr,
+                    duaaEn = first.textEn
+                ),
+                autoDismissMs = 22_000L,
+                showOverExternalApps = cfg.floatingAdhanOverlayEnabled && !isActivityInForeground
+            )
+        }
+    }
+
+    private fun showAlertOverlay(
+        alert: ActivePrayerAlert,
+        autoDismissMs: Long,
+        showOverExternalApps: Boolean
+    ) {
+        _activePrayerAlert.value = alert
+        alertAutoDismissJob?.cancel()
+        alertAutoDismissJob = viewModelScope.launch {
+            delay(autoDismissMs)
+            if (_activePrayerAlert.value?.triggeredAtMs == alert.triggeredAtMs) {
+                _activePrayerAlert.value = null
+            }
+        }
+        val isAr = config.value.languageCode == "ar"
+        if (showOverExternalApps && MouseControlBus.isServiceRunning.value) {
+            MouseControlBus.dispatch(
+                MouseActionEvent.ShowFloatingPrayerBanner(
+                    title = if (isAr) alert.titleAr else alert.titleEn,
+                    subtitle = if (isAr) alert.subtitleAr else alert.subtitleEn,
+                    duaa = if (isAr) alert.duaaAr else alert.duaaEn,
+                    durationMs = autoDismissMs.coerceAtMost(24_000L)
+                )
+            )
+        }
+    }
+
     override fun onCleared() {
+        adhanAudioPlayer.release()
         tvLanServer.stop()
         phoneLanClient.stopDiscovery()
         super.onCleared()
@@ -1103,6 +1495,17 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             put("screensaverBurnInProtection", cfg.screensaverBurnInProtection)
             put("githubUpdateRepo", cfg.githubUpdateRepo)
             put("activeInputFieldLabel", TvRemoteInputBus.activeFieldLabel.value)
+            put("blockOldScreensaverAndGuardWake", cfg.blockOldScreensaverAndGuardWake)
+            put("adhanAlertEnabled", cfg.adhanAlertEnabled)
+            put("preAdhanReminderMinutes", cfg.preAdhanReminderMinutes)
+            put("khushuAutoDuckEnabled", cfg.khushuAutoDuckEnabled)
+            put("floatingAdhanOverlayEnabled", cfg.floatingAdhanOverlayEnabled)
+            put("autoNightDimEnabled", cfg.autoNightDimEnabled)
+            put("manualNightDimActive", cfg.manualNightDimActive)
+            put("nightDimStrength", cfg.nightDimStrength)
+            put("autoMorningEveningAzkar", cfg.autoMorningEveningAzkar)
+            put("azkarVoiceEnabled", cfg.azkarVoiceEnabled)
+            put("isSpiritualAudioPlaying", adhanAudioPlayer.isSpeaking.value)
             put("widgets", JSONArray().apply {
                 wList.forEach { w ->
                     put(JSONObject().apply {
@@ -1349,8 +1752,51 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 } else false to "Empty note"
             }
             "SWITCH_ORIGINAL_OS" -> {
-                deviceBridge.switchToOriginalLauncher()
+                returnToOriginalTvSystemSafely()
                 true to "Switching to original launcher"
+            }
+            "UPDATE_SPIRITUAL_SETTINGS" -> {
+                updateSpiritualAndComfortSettings(
+                    blockOldScreensaverAndGuardWake = if (payload.has("blockOldScreensaverAndGuardWake")) payload.optBoolean("blockOldScreensaverAndGuardWake") else null,
+                    adhanAlertEnabled = if (payload.has("adhanAlertEnabled")) payload.optBoolean("adhanAlertEnabled") else null,
+                    preAdhanReminderMinutes = if (payload.has("preAdhanReminderMinutes")) payload.optInt("preAdhanReminderMinutes") else null,
+                    khushuAutoDuckEnabled = if (payload.has("khushuAutoDuckEnabled")) payload.optBoolean("khushuAutoDuckEnabled") else null,
+                    floatingAdhanOverlayEnabled = if (payload.has("floatingAdhanOverlayEnabled")) payload.optBoolean("floatingAdhanOverlayEnabled") else null,
+                    autoNightDimEnabled = if (payload.has("autoNightDimEnabled")) payload.optBoolean("autoNightDimEnabled") else null,
+                    manualNightDimActive = if (payload.has("manualNightDimActive")) payload.optBoolean("manualNightDimActive") else null,
+                    nightDimStartHour = if (payload.has("nightDimStartHour")) payload.optInt("nightDimStartHour") else null,
+                    nightDimEndHour = if (payload.has("nightDimEndHour")) payload.optInt("nightDimEndHour") else null,
+                    nightDimStrength = if (payload.has("nightDimStrength")) payload.optInt("nightDimStrength") else null,
+                    autoMorningEveningAzkar = if (payload.has("autoMorningEveningAzkar")) payload.optBoolean("autoMorningEveningAzkar") else null,
+                    azkarVoiceEnabled = if (payload.has("azkarVoiceEnabled")) payload.optBoolean("azkarVoiceEnabled") else null
+                )
+                true to if (isAr) "تم تحديث إعدادات الأذان والراحة الليلية" else "Updated spiritual & comfort settings"
+            }
+            "TEST_PRE_ADHAN" -> {
+                triggerTestPreAdhan()
+                true to if (isAr) "تم تشغيل تجربة تذكير قبل الأذان" else "Triggered Pre-Adhan test"
+            }
+            "TEST_ADHAN" -> {
+                triggerTestAdhan()
+                true to if (isAr) "تم تشغيل تجربة الأذان ووضع الخشوع" else "Triggered Adhan & Khushu test"
+            }
+            "PLAY_AZKAR" -> {
+                val periodStr = payload.optString("period", "").uppercase()
+                val forced = when (periodStr) {
+                    "MORNING" -> AzkarPeriod.MORNING
+                    "EVENING" -> AzkarPeriod.EVENING
+                    else -> null
+                }
+                playCurrentAzkar(forced)
+                true to if (isAr) "جارٍ تشغيل الأذكار على التلفاز" else "Playing Azkar on TV"
+            }
+            "STOP_SPIRITUAL_AUDIO" -> {
+                stopSpiritualAudio()
+                true to if (isAr) "تم إيقاف الصوت والإشعار" else "Stopped audio & alert"
+            }
+            "TOGGLE_NIGHT_DIM" -> {
+                toggleManualNightDim()
+                true to if (isAr) "تم تبديل التعتيم الليلي" else "Toggled night dim"
             }
             "REMOTE_TEXT_INPUT" -> {
                 val mode = payload.optString("mode", "SET").uppercase()
