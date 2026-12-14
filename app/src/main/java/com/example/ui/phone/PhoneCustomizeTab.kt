@@ -60,6 +60,7 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.wallpaperDrawableForKey
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AccentAmber
+import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.OfoqAccent
 import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.TextSecondary
@@ -102,6 +103,15 @@ fun PhoneCustomizeTab(
     val activeAutoAzkar = remoteSnapshot?.autoMorningEveningAzkar ?: config.autoMorningEveningAzkar
     val activeAzkarVoice = remoteSnapshot?.azkarVoiceEnabled ?: config.azkarVoiceEnabled
     val activeAudioPlaying = remoteSnapshot?.isSpiritualAudioPlaying ?: false
+    val activeGlowLevel = remoteSnapshot?.ambientGlowLevel ?: config.ambientGlowLevel
+    val activeGlowAnimated = remoteSnapshot?.ambientGlowAnimated ?: config.ambientGlowAnimated
+    val activeYtAutoSkip = remoteSnapshot?.ytAdAutoSkipEnabled ?: config.ytAdAutoSkipEnabled
+    val activeYtAutoMute = remoteSnapshot?.ytAdAutoMuteEnabled ?: config.ytAdAutoMuteEnabled
+    val activeDnsLocalBlock = remoteSnapshot?.dnsLocalAdBlockEnabled ?: config.dnsLocalAdBlockEnabled
+    val activeYtAdsSkipped = remoteSnapshot?.ytAdsSkippedCount ?: 0L
+    val activeVpnAdsBlocked = remoteSnapshot?.vpnAdsBlockedCount ?: 0L
+    val activeSmartTubeInstalled = remoteSnapshot?.isSmartTubeInstalled ?: false
+    val activeUpdateAvailableTag = remoteSnapshot?.updateAvailableTag.orEmpty()
     var phoneGithubRepoInput by rememberSaveable { mutableStateOf(activeGithubRepo) }
     LaunchedEffect(activeGithubRepo) {
         if (activeGithubRepo.isNotBlank() && phoneGithubRepoInput.isBlank()) {
@@ -262,17 +272,92 @@ fun PhoneCustomizeTab(
                         }
                     }
 
+                    Text(
+                        text = if (strings.isArabic) "8 ثيمات سينمائية داكنة متكاملة:" else "8 Dark Cinematic Themes:",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextSecondary
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(OfoqAccent.entries) { accent ->
-                            FilterChip(
-                                selected = activeAccent == accent.key,
-                                onClick = { onSendCommand("SET_ACCENT", JSONObject().put("accentKey", accent.key)) },
-                                label = { Text(if (strings.isArabic) accent.labelAr else accent.labelEn) },
-                                leadingIcon = {
-                                    Box(Modifier.size(12.dp).clip(CircleShape).background(accent.primary))
+                            val isSelected = activeAccent.equals(accent.key, ignoreCase = true)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .width(108.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(accent.bgElevated)
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) accent.primary else Color.White.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable {
+                                        onSendCommand("SET_ACCENT", JSONObject().put("accentKey", accent.key))
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 9.dp)
+                                    .testTag("phone_theme_swatch_${accent.key}")
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(16.dp).clip(CircleShape).background(accent.primary))
+                                    Box(Modifier.size(11.dp).clip(CircleShape).background(accent.secondary))
+                                    Box(
+                                        Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(accent.bgDeep)
+                                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                    )
                                 }
+                                Text(
+                                    text = if (strings.isArabic) accent.labelAr else accent.labelEn,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isSelected) accent.primary else Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = if (strings.isArabic) "شدة الإضاءة المحيطية الخافتة:" else "Soft Ambient Lighting:",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextSecondary
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val glowOpts = listOf(
+                            0 to if (strings.isArabic) "إيقاف" else "Off",
+                            1 to if (strings.isArabic) "هادئة" else "Subtle",
+                            2 to if (strings.isArabic) "سينمائية" else "Cinematic",
+                            3 to if (strings.isArabic) "غنية" else "Rich"
+                        )
+                        items(glowOpts) { (lvl, lbl) ->
+                            FilterChip(
+                                selected = activeGlowLevel == lvl,
+                                onClick = {
+                                    onSendCommand("UPDATE_AMBIENT_LIGHTING", JSONObject().put("ambientGlowLevel", lvl))
+                                },
+                                label = { Text(lbl) }
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (strings.isArabic) "حركة بطيئة ناعمة للإضاءة المحيطية" else "Slow Breathing Ambient Glow",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = activeGlowAnimated,
+                            onCheckedChange = { v ->
+                                onSendCommand("UPDATE_AMBIENT_LIGHTING", JSONObject().put("ambientGlowAnimated", v))
+                            }
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -651,6 +736,109 @@ fun PhoneCustomizeTab(
             }
         }
 
+        // 4.5 Remote YouTube & TV Ad-Free Guard (3 Layers)
+        item {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth().testTag("phone_youtube_adguard_card"),
+                isHighlighted = activeYtAutoSkip || activeSmartTubeInstalled
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(OfoqIcons.VpnShield, contentDescription = null, tint = AccentEmerald)
+                        Text(
+                            text = if (strings.isArabic) "التخلص من إعلانات يوتيوب للتلفاز" else "TV YouTube & Ad-Free Guard",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White
+                        )
+                    }
+                    Text(
+                        text = if (strings.isArabic) {
+                            "إعلانات يوتيوب المتخطاة: $activeYtAdsSkipped  •  إعلانات DNS المحجوبة: $activeVpnAdsBlocked"
+                        } else {
+                            "YouTube ads skipped: $activeYtAdsSkipped  •  DNS ads blocked: $activeVpnAdsBlocked"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AccentEmerald
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (strings.isArabic) "تخطي إعلانات يوتيوب الرسمي تلقائياً" else "Auto-Skip Official YouTube Ads",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = activeYtAutoSkip,
+                            onCheckedChange = { v ->
+                                onSendCommand("UPDATE_AD_GUARD", JSONObject().put("ytAdAutoSkipEnabled", v))
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (strings.isArabic) "كتم صوت إعلان يوتيوب تلقائياً" else "Auto-Mute YouTube Ads",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = activeYtAutoMute,
+                            onCheckedChange = { v ->
+                                onSendCommand("UPDATE_AD_GUARD", JSONObject().put("ytAdAutoMuteEnabled", v))
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (strings.isArabic) "حظر محلي فوري لنطاقات الإعلانات في DNS" else "Instant Local DNS Ad-Blocker",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = activeDnsLocalBlock,
+                            onCheckedChange = { v ->
+                                onSendCommand("UPDATE_AD_GUARD", JSONObject().put("dnsLocalAdBlockEnabled", v))
+                            }
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { onSendCommand("LAUNCH_OR_INSTALL_SMARTTUBE", JSONObject()) },
+                            modifier = Modifier.weight(1f).testTag("phone_smarttube_btn")
+                        ) {
+                            Text(
+                                text = if (activeSmartTubeInstalled) {
+                                    if (strings.isArabic) "▶ فتح SmartTube" else "▶ Open SmartTube"
+                                } else {
+                                    if (strings.isArabic) "⬇ تثبيت SmartTube" else "⬇ Install SmartTube"
+                                },
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onSendCommand("SET_ADGUARD_DNS_PROFILE", JSONObject()) },
+                            modifier = Modifier.weight(1f).testTag("phone_adguard_dns_btn")
+                        ) {
+                            Text(if (strings.isArabic) "ضبط AdGuard DNS" else "Set AdGuard DNS", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
         // 5. Remote TV Auto-Update Repository Setup (GitHub Releases)
         item {
             GlassCard(modifier = Modifier.fillMaxWidth().testTag("phone_github_updater_card")) {
@@ -697,6 +885,17 @@ fun PhoneCustomizeTab(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("phone_github_repo_input")
                     )
+                    if (activeUpdateAvailableTag.isNotBlank()) {
+                        Button(
+                            onClick = { onSendCommand("DOWNLOAD_INSTALL_UPDATE", JSONObject()) },
+                            modifier = Modifier.fillMaxWidth().testTag("phone_install_tv_update_now_btn")
+                        ) {
+                            Text(
+                                if (strings.isArabic) "🚀 يوجد تحديث جديد ($activeUpdateAvailableTag) — تثبيت الآن على التلفاز"
+                                else "🚀 Update Available ($activeUpdateAvailableTag) — Install on TV Now"
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = sendRepo,
@@ -705,7 +904,13 @@ fun PhoneCustomizeTab(
                             Text(if (strings.isArabic) "حفظ على التلفاز" else "Save on TV")
                         }
                         OutlinedButton(
-                            onClick = { onSendCommand("CHECK_APP_UPDATES", JSONObject()) },
+                            onClick = {
+                                val payload = JSONObject()
+                                if (phoneGithubRepoInput.isNotBlank()) {
+                                    payload.put("repo", phoneGithubRepoInput.trim())
+                                }
+                                onSendCommand("CHECK_APP_UPDATES", payload)
+                            },
                             modifier = Modifier.weight(1f).testTag("phone_check_tv_updates_btn")
                         ) {
                             Icon(OfoqIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))

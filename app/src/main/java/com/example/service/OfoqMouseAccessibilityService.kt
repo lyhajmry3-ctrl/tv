@@ -15,8 +15,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -56,6 +58,13 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
 
     // Global Room-Friendly Night Dimming Filter (non-touchable warm amber-obsidian scrim)
     private var nightDimOverlayView: View? = null
+
+    // YouTube Official Ad Auto-Skip & Auto-Mute Guard state
+    private var ytAdBadgeView: View? = null
+    private var ytAdMutedByGuard = false
+    private var lastYtAdScanMs = 0L
+    private var lastYtAdSkipClickMs = 0L
+    private var consecutiveCleanYtScans = 0
 
     // Wake / Standby Receiver to reopen Ofoq TV cleanly when TV wakes from standby
     private var wakeReceiverRegistered = false
@@ -135,10 +144,24 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+        val pkg = event.packageName?.toString().orEmpty()
+
+        // 1. YouTube Official Ad Auto-Skip & Auto-Mute Guard (throttled, zero overhead outside YouTube)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            if (isYoutubePackage(pkg)) {
+                handleYoutubeAdGuardScan()
+            } else if (ytAdMutedByGuard && pkg.isNotBlank() && pkg != packageName) {
+                restoreYoutubeAdMute()
+            }
+        }
+
+        // 2. Old Factory Screensaver / DreamService blocker
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (!isTvHardware() || !isWakeAndScreensaverGuardEnabled() || MouseControlBus.isOriginalOsEscapeActive()) return
 
-        val pkg = event.packageName?.toString().orEmpty()
         val cls = event.className?.toString().orEmpty()
         if (pkg.isBlank() || pkg == packageName) return
 
@@ -160,6 +183,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        restoreYoutubeAdMute()
         hideCursorOverlay()
         hideFloatingPrayerBanner()
         updateGlobalNightDim(active = false, alpha = 0f)
@@ -167,6 +191,7 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         unregisterWakeReceiver()
+        restoreYoutubeAdMute()
         hideCursorOverlay()
         hideFloatingPrayerBanner()
         updateGlobalNightDim(active = false, alpha = 0f)
@@ -261,6 +286,230 @@ class OfoqMouseAccessibilityService : AccessibilityService() {
         val uiMode = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         return uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             MouseControlBus.loadLastAppMode(this) == "TV"
+    }
+
+    private fun isYoutubePackage(pkg: String): Boolean {
+        if (pkg.isBlank()) return false
+        return pkg == "com.google.android.youtube.tv" ||
+            pkg == "com.google.android.youtube" ||
+            pkg == "com.google.android.apps.youtube.kids" ||
+            pkg == "com.google.android.youtube.googletv" ||
+            pkg == "com.amazon.firetv.youtube"
+    }
+
+    private fun handleYoutubeAdGuardScan() {
+        val autoSkip = MouseControlBus.ytAdAutoSkipEnabled.value
+        val autoMute = MouseControlBus.ytAdAutoMuteEnabled.value
+        if (!autoSkip && !autoMute) {
+            if (ytAdMutedByGuard) restoreYoutubeAdMute()
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastYtAdScanMs < 380L) return
+        lastYtAdScanMs = now
+
+        val root = rootInActiveWindow ?: return
+        var skipNode: AccessibilityNodeInfo? = null
+        var adIndicatorFound = false
+        var visited = 0
+        val maxNodes = 95
+
+        fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || visited >= maxNodes || depth > 14) return
+            visited++
+
+            val resId = node.viewIdResourceName?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val combined = "$text $desc".lowercase()
+
+            // Detect Skip Ad button (Arabic & English + official resource IDs)
+            if (skipNode == null) {
+                val isSkipId = resId.contains("skip_ad_button") ||
+                    resId.contains("modern_skip_ad") ||
+                    resId.contains("skip_button")
+                val isExplicitSkipText = combined.contains("تخطي الإعلان") ||
+                    combined.contains("تخطي الاعلان") ||
+                    combined.contains("تخطي الإعلانات") ||
+                    combined.contains("skip ad") ||
+                    combined.contains("skip ads")
+                val isShortSkipLabel = (text.equals("تخطي", ignoreCase = true) ||
+                    text.equals("skip", ignoreCase = true)) &&
+                    (node.isClickable || node.parent?.isClickable == true)
+
+                if (isSkipId || isExplicitSkipText || isShortSkipLabel) {
+                    if (node.isEnabled && node.isVisibleToUser) {
+                        skipNode = node
+                        adIndicatorFound = true
+                    }
+                }
+            }
+
+            // Detect active unskippable ad badge / countdown
+            if (!adIndicatorFound) {
+                val isAdId = resId.contains("ad_badge") ||
+                    resId.contains("ad_progress_text") ||
+                    resId.contains("ad_countdown") ||
+                    resId.contains("ad_overlay") ||
+                    resId.contains("visit_advertiser") ||
+                    resId.contains("player_learn_more")
+                val isAdText = combined.contains("إعلان ·") ||
+                    combined.contains("اعلان ·") ||
+                    combined.contains("إعلان 1") ||
+                    combined.contains("إعلان 2") ||
+                    combined.contains("سينتهي الإعلان") ||
+                    combined.contains("يمكنك التخطي خلال") ||
+                    combined.contains("تخطي خلال") ||
+                    combined.contains("مُموَّل") ||
+                    combined.contains("ممول") ||
+                    combined.contains("ad ·") ||
+                    combined.contains("ad 1 of") ||
+                    combined.contains("ad 2 of") ||
+                    combined.contains("sponsored") ||
+                    combined.contains("video will play after ad") ||
+                    combined.contains("skip in ") ||
+                    combined.contains("you can skip")
+                if ((isAdId || isAdText) && node.isVisibleToUser) {
+                    adIndicatorFound = true
+                }
+            }
+
+            for (i in 0 until node.childCount) {
+                if (visited >= maxNodes) break
+                traverse(node.getChild(i), depth + 1)
+            }
+        }
+
+        runCatching { traverse(root, 0) }
+
+        // 1. Auto-Skip immediately if Skip button is active
+        val targetSkip = skipNode
+        if (autoSkip && targetSkip != null && now - lastYtAdSkipClickMs >= 1_200L) {
+            val clicked = performClickOnSkipNode(targetSkip)
+            if (clicked) {
+                lastYtAdSkipClickMs = now
+                MouseControlBus.incrementYoutubeAdsSkipped(this)
+                Log.d(TAG, "Auto-skipped YouTube ad (#${MouseControlBus.ytAdsSkippedCount.value})")
+                // Schedule clean unmute shortly after skip completes
+                mainHandler.postDelayed({ restoreYoutubeAdMute() }, 450L)
+                return
+            }
+        }
+
+        // 2. Auto-Mute during unskippable countdown & restore automatically when video resumes
+        if (adIndicatorFound) {
+            consecutiveCleanYtScans = 0
+            if (autoMute && !ytAdMutedByGuard) {
+                muteYoutubeAdAudio()
+            }
+        } else if (ytAdMutedByGuard) {
+            consecutiveCleanYtScans++
+            if (consecutiveCleanYtScans >= 2) {
+                restoreYoutubeAdMute()
+            }
+        }
+    }
+
+    private fun performClickOnSkipNode(node: AccessibilityNodeInfo): Boolean {
+        // Walk up to the nearest clickable parent if the text node itself is not clickable
+        var current: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (current != null && hops < 4) {
+            if (current.isClickable && current.isEnabled) {
+                if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+            }
+            current = current.parent
+            hops++
+        }
+        // Fallback: dispatch an accurate tap gesture at the Skip button's screen center (for YouTube TV WebView/Leanback overlays)
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (!bounds.isEmpty && bounds.centerX() > 0 && bounds.centerY() > 0) {
+            val path = Path().apply { moveTo(bounds.centerX().toFloat(), bounds.centerY().toFloat()) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            return dispatchGesture(gesture, null, null)
+        }
+        return false
+    }
+
+    private fun muteYoutubeAdAudio() {
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                // Respect user's own mute state
+                return
+            }
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            ytAdMutedByGuard = true
+            MouseControlBus.setYoutubeAdMutedNow(true)
+            showYoutubeAdMutedPill()
+        }
+    }
+
+    private fun restoreYoutubeAdMute() {
+        consecutiveCleanYtScans = 0
+        if (!ytAdMutedByGuard) {
+            hideYoutubeAdMutedPill()
+            return
+        }
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        }
+        ytAdMutedByGuard = false
+        MouseControlBus.setYoutubeAdMutedNow(false)
+        hideYoutubeAdMutedPill()
+    }
+
+    private fun showYoutubeAdMutedPill() {
+        mainHandler.post {
+            if (ytAdBadgeView != null) return@post
+            val wm = windowManager ?: return@post
+            val density = resources.displayMetrics.density
+            val bg = GradientDrawable().apply {
+                setColor(Color.parseColor("#D90A1220"))
+                cornerRadius = 20f * density
+                setStroke((1.5f * density).toInt(), Color.parseColor("#38BDF8"))
+            }
+            val tv = TextView(this).apply {
+                text = "🔇 تم كتم إعلان يوتيوب — بانتظار التخطي..."
+                setTextColor(Color.parseColor("#F8FAFC"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTypeface(Typeface.DEFAULT_BOLD)
+                background = bg
+                setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+            }
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.END
+                x = (24 * density).toInt()
+                y = (22 * density).toInt()
+            }
+            runCatching {
+                wm.addView(tv, params)
+                ytAdBadgeView = tv
+            }
+        }
+    }
+
+    private fun hideYoutubeAdMutedPill() {
+        mainHandler.post {
+            val view = ytAdBadgeView ?: return@post
+            runCatching { windowManager?.removeView(view) }
+            ytAdBadgeView = null
+        }
     }
 
     private fun isWakeAndScreensaverGuardEnabled(): Boolean {

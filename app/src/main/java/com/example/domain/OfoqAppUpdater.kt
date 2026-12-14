@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -78,6 +79,14 @@ private data class ApkInspectionResult(
     val downloadedCertShort: String = ""
 )
 
+private data class ParsedRelease(
+    val tagName: String,
+    val releaseNotes: String,
+    val apkUrl: String,
+    val apkName: String,
+    val apkSizeBytes: Long
+)
+
 class OfoqAppUpdater(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
@@ -95,16 +104,32 @@ class OfoqAppUpdater(private val context: Context) {
         return getInstalledCertSha256().take(17)
     }
 
+    /**
+     * Accepts any GitHub URL or slug format:
+     * - "https://github.com/user/repo"
+     * - "https://github.com/user/repo/releases/latest"
+     * - "https://github.com/user/repo.git?tab=readme"
+     * - "github.com/user/repo"
+     * - "user/repo"
+     * Strips invisible Arabic bidi marks, query strings, fragments, and extra path segments.
+     */
     fun normalizeRepoSlug(raw: String): String {
-        val cleaned = raw.trim()
+        val cleaned = raw
+            .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\s]+"), "")
+            .substringBefore("?")
+            .substringBefore("#")
             .removePrefix("https://")
             .removePrefix("http://")
             .removePrefix("www.")
             .removePrefix("github.com/")
-            .removeSuffix(".git")
+            .removePrefix("api.github.com/repos/")
             .trim('/')
         val parts = cleaned.split("/").filter { it.isNotBlank() }
-        return if (parts.size >= 2) "${parts[0]}/${parts[1]}" else ""
+        if (parts.size < 2) return ""
+        val owner = parts[0]
+        val repo = parts[1].removeSuffix(".git")
+        if (owner.isBlank() || repo.isBlank()) return ""
+        return "$owner/$repo"
     }
 
     suspend fun checkLatestRelease(repoInput: String, isArabic: Boolean = true): AppUpdateState =
@@ -112,88 +137,209 @@ class OfoqAppUpdater(private val context: Context) {
             val slug = normalizeRepoSlug(repoInput)
             if (slug.isBlank()) {
                 return@withContext AppUpdateState.Error(
-                    if (isArabic) "أدخل اسم مستودع GitHub أولاً بصيغة username/repo"
-                    else "Enter your GitHub repository first (e.g. username/repo)"
+                    if (isArabic) "أدخل رابط أو اسم مستودع GitHub أولاً (مثل username/repo)"
+                    else "Enter your GitHub repository URL or username/repo first"
                 )
             }
 
             runCatching {
-                val url = "https://api.github.com/repos/$slug/releases/latest"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "OfoqTV-Updater/${BuildConfig.VERSION_NAME}")
-                    .get()
-                    .build()
-
-                client.newCall(req).execute().use { resp ->
-                    val bodyStr = resp.body?.string().orEmpty()
-                    if (resp.code == 404) {
+                // Step 1: Query /releases?per_page=10 (no-cache) so we NEVER miss prereleases or releases
+                // where the newest release didn't finish uploading an APK yet.
+                val listResult = fetchFromReleasesList(slug)
+                val parsed: ParsedRelease? = when {
+                    listResult.release != null -> listResult.release
+                    listResult.httpCode == 404 -> {
                         return@withContext AppUpdateState.Error(
-                            if (isArabic) "لم يتم العثور على إصدارات منشورة في ($slug). تأكد من الاسم ومن وجود Release عام."
-                            else "No public releases found in ($slug). Verify repository name."
+                            if (isArabic) "لم يتم العثور على المستودع ($slug). تأكد من صحة الاسم ومن أنه مستودع عام (Public)."
+                            else "Repository ($slug) not found or is private. Verify the URL is Public."
                         )
                     }
-                    if (!resp.isSuccessful) {
+                    listResult.httpCode == 403 -> {
                         return@withContext AppUpdateState.Error(
-                            if (isArabic) "تعذر الاتصال بـ GitHub (رمز ${resp.code})"
-                            else "GitHub check failed (HTTP ${resp.code})"
+                            if (isArabic) "تم تجاوز حد طلبات GitHub مؤقتاً — أعد المحاولة بعد دقيقة."
+                            else "GitHub API rate limit reached — please retry in a minute."
                         )
                     }
+                    else -> fetchFromLatestReleaseFallback(slug)
+                }
 
-                    val json = JSONObject(bodyStr)
-                    val tagName = json.optString("tag_name", "").ifBlank { json.optString("name", "latest") }
-                    val notes = json.optString("body", "").take(300)
-                    val assets = json.optJSONArray("assets")
+                if (parsed == null) {
+                    return@withContext AppUpdateState.Error(
+                        if (isArabic) "لم يتم العثور على إصدار يحتوي على ملف APK في ($slug). تأكد من اكتمال بناء GitHub Actions وظهور ملف APK في Releases."
+                        else "No published release with an APK asset found in ($slug)."
+                    )
+                }
 
-                    var apkUrl = ""
-                    var apkSize = 0L
-                    if (assets != null) {
-                        for (i in 0 until assets.length()) {
-                            val asset = assets.optJSONObject(i) ?: continue
-                            val name = asset.optString("name", "")
-                            if (name.endsWith(".apk", ignoreCase = true)) {
-                                apkUrl = asset.optString("browser_download_url", "")
-                                apkSize = asset.optLong("size", 0L)
-                                break
-                            }
-                        }
-                    }
+                val remoteBuild = extractBuildNumber(parsed.tagName, parsed.releaseNotes, parsed.apkName)
+                val localBuild = currentVersionCode()
+                val localVerName = currentVersionName()
+                val isNewer = isRemoteReleaseNewer(
+                    remoteTag = parsed.tagName,
+                    remoteBuild = remoteBuild,
+                    localBuild = localBuild,
+                    localVersionName = localVerName
+                )
 
-                    if (apkUrl.isBlank()) {
-                        return@withContext AppUpdateState.Error(
-                            if (isArabic) "الإصدار ($tagName) لا يحتوي على ملف APK قابل للتنزيل."
-                            else "Release ($tagName) has no downloadable APK asset."
-                        )
-                    }
+                Log.d(
+                    TAG,
+                    "Update check [$slug]: local=v$localVerName(#$localBuild) remote=${parsed.tagName}(#$remoteBuild) isNewer=$isNewer"
+                )
 
-                    val remoteBuild = extractBuildNumber(tagName)
-                    val localBuild = currentVersionCode()
-
-                    if (remoteBuild > localBuild || (remoteBuild == 0 && tagName != "v${currentVersionName()}")) {
-                        AppUpdateState.UpdateAvailable(
-                            latestTag = tagName,
-                            remoteBuild = remoteBuild,
-                            releaseNotes = notes,
-                            apkUrl = apkUrl,
-                            apkSizeBytes = apkSize
-                        )
-                    } else {
-                        AppUpdateState.UpToDate(
-                            currentVersionName = currentVersionName(),
-                            currentBuild = localBuild,
-                            latestTag = tagName
-                        )
-                    }
+                if (isNewer) {
+                    AppUpdateState.UpdateAvailable(
+                        latestTag = parsed.tagName,
+                        remoteBuild = remoteBuild,
+                        releaseNotes = parsed.releaseNotes.take(320),
+                        apkUrl = parsed.apkUrl,
+                        apkSizeBytes = parsed.apkSizeBytes
+                    )
+                } else {
+                    AppUpdateState.UpToDate(
+                        currentVersionName = localVerName,
+                        currentBuild = localBuild,
+                        latestTag = parsed.tagName
+                    )
                 }
             }.getOrElse { err ->
-                Log.w(TAG, "Update check failed", err)
+                Log.w(TAG, "Update check failed for $slug", err)
                 AppUpdateState.Error(
-                    if (isArabic) "تعذر فحص التحديثات: ${err.localizedMessage ?: "لا يوجد إنترنت"}"
-                    else "Update check failed: ${err.localizedMessage ?: "No internet"}"
+                    if (isArabic) "تعذر الاتصال بـ GitHub: ${err.localizedMessage ?: "تحقق من اتصال الإنترنت"}"
+                    else "GitHub check failed: ${err.localizedMessage ?: "Check internet connection"}"
                 )
             }
         }
+
+    private data class ReleasesListResult(
+        val release: ParsedRelease? = null,
+        val httpCode: Int = 200
+    )
+
+    private fun fetchFromReleasesList(slug: String): ReleasesListResult {
+        val url = "https://api.github.com/repos/$slug/releases?per_page=10"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .header("User-Agent", "OfoqTV-Updater/${BuildConfig.VERSION_NAME}")
+            .get()
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                return ReleasesListResult(release = null, httpCode = resp.code)
+            }
+            val raw = resp.body?.string().orEmpty()
+            val arr = runCatching { JSONArray(raw) }.getOrNull()
+                ?: return ReleasesListResult(release = null, httpCode = 200)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optBoolean("draft", false)) continue
+                val parsed = parseReleaseObject(obj)
+                if (parsed != null) {
+                    return ReleasesListResult(release = parsed, httpCode = 200)
+                }
+            }
+            return ReleasesListResult(release = null, httpCode = 200)
+        }
+    }
+
+    private fun fetchFromLatestReleaseFallback(slug: String): ParsedRelease? {
+        val url = "https://api.github.com/repos/$slug/releases/latest"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .header("User-Agent", "OfoqTV-Updater/${BuildConfig.VERSION_NAME}")
+            .get()
+            .build()
+
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val raw = resp.body?.string().orEmpty()
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@use null
+            parseReleaseObject(obj)
+        }
+    }
+
+    private fun parseReleaseObject(json: JSONObject): ParsedRelease? {
+        val tagName = json.optString("tag_name", "").ifBlank { json.optString("name", "latest") }
+        val notes = json.optString("body", "")
+        val assets = json.optJSONArray("assets") ?: return null
+
+        var bestUrl = ""
+        var bestName = ""
+        var bestSize = 0L
+
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val dlUrl = asset.optString("browser_download_url", "")
+            if (name.endsWith(".apk", ignoreCase = true) && dlUrl.isNotBlank()) {
+                val isPreferred = name.contains("ofoq", ignoreCase = true) ||
+                    name.contains("release", ignoreCase = true)
+                if (bestUrl.isBlank() || isPreferred) {
+                    bestUrl = dlUrl
+                    bestName = name
+                    bestSize = asset.optLong("size", 0L)
+                    if (isPreferred) break
+                }
+            }
+        }
+
+        if (bestUrl.isBlank()) return null
+        return ParsedRelease(
+            tagName = tagName,
+            releaseNotes = notes,
+            apkUrl = bestUrl,
+            apkName = bestName,
+            apkSizeBytes = bestSize
+        )
+    }
+
+    private fun isRemoteReleaseNewer(
+        remoteTag: String,
+        remoteBuild: Int,
+        localBuild: Int,
+        localVersionName: String
+    ): Boolean {
+        // 1. Direct monotonic build number comparison (unix minutes in GitHub Actions)
+        if (remoteBuild > 0 && localBuild > 1) {
+            if (remoteBuild > localBuild) return true
+            if (remoteBuild == localBuild) return false
+            // If remote tag has a tiny manual build number (e.g. v1.2.0 -> 2) while local is unix-minutes,
+            // also check semantic version comparison so manual tags aren't silently ignored!
+            return compareSemVer(remoteTag, localVersionName) > 0
+        }
+
+        // 2. Installed app is a local/AI Studio build (versionCode <= 1):
+        // Any valid GitHub Release with an APK is considered an available update!
+        if (localBuild <= 1) {
+            return true
+        }
+
+        // 3. Remote release has no numeric build code: compare semantic version or tag string
+        val semCmp = compareSemVer(remoteTag, localVersionName)
+        if (semCmp != 0) return semCmp > 0
+
+        val cleanRemote = remoteTag.trim().removePrefix("v").removePrefix("V")
+        val cleanLocal = localVersionName.trim().removePrefix("v").removePrefix("V")
+        return cleanRemote.isNotBlank() && !cleanRemote.equals(cleanLocal, ignoreCase = true)
+    }
+
+    private fun compareSemVer(remoteRaw: String, localRaw: String): Int {
+        val rNums = Regex("""(\d+)\.(\d+)(?:\.(\d+))?""").find(remoteRaw)?.groupValues
+            ?.drop(1)?.map { it.toIntOrNull() ?: 0 } ?: return 0
+        val lNums = Regex("""(\d+)\.(\d+)(?:\.(\d+))?""").find(localRaw)?.groupValues
+            ?.drop(1)?.map { it.toIntOrNull() ?: 0 } ?: return 0
+        for (i in 0..2) {
+            val rv = rNums.getOrElse(i) { 0 }
+            val lv = lNums.getOrElse(i) { 0 }
+            if (rv != lv) return rv.compareTo(lv)
+        }
+        return 0
+    }
 
     suspend fun downloadApk(
         apkUrl: String,
@@ -483,7 +629,6 @@ class OfoqAppUpdater(private val context: Context) {
             )
         }
 
-        // Verify ZIP/APK header magic bytes (PK\x03\x04)
         val hasZipHeader = runCatching {
             FileInputStream(apkFile).use { fis ->
                 val header = ByteArray(4)
@@ -616,10 +761,20 @@ class OfoqAppUpdater(private val context: Context) {
         return digest.joinToString(":") { b -> "%02X".format(b) }
     }
 
-    private fun extractBuildNumber(tag: String): Int {
-        // Matches e.g. "v1.0.9-build.29947110", "v1.0-build.14", "v1.0.14", or "build-14"
+    private fun extractBuildNumber(tag: String, releaseBody: String = "", apkName: String = ""): Int {
+        // 1. Explicit build number in tag (e.g. "v1.0.9-build.29947110" or "build-14")
         Regex("""build[._-]?(\d+)""", RegexOption.IGNORE_CASE).find(tag)
             ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+
+        // 2. Explicit versionCode in GitHub release body (e.g. "(`versionCode`): `29947110`")
+        Regex("""versionCode[^0-9]{0,20}(\d{5,10})""", RegexOption.IGNORE_CASE).find(releaseBody)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+
+        // 3. Build number in APK asset filename
+        Regex("""build[._-]?(\d+)""", RegexOption.IGNORE_CASE).find(apkName)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+
+        // 4. Fallback trailing number in tag
         Regex("""\d+\.\d+\.(\d+)""").find(tag)
             ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         Regex("""(\d+)$""").find(tag)

@@ -72,6 +72,13 @@ data class TvDashboardConfig(
     // Automatic Morning & Evening Azkar (Visual + Spoken)
     val autoMorningEveningAzkar: Boolean = true,
     val azkarVoiceEnabled: Boolean = true,
+    // Soft Ambient Cinematic Lighting
+    val ambientGlowLevel: Int = 2, // 0=Off, 1=Subtle, 2=Cinematic, 3=Rich
+    val ambientGlowAnimated: Boolean = true,
+    // YouTube & TV Ad-Free Guard
+    val ytAdAutoSkipEnabled: Boolean = true,
+    val ytAdAutoMuteEnabled: Boolean = true,
+    val dnsLocalAdBlockEnabled: Boolean = true,
     // In-App GitHub Releases Auto-Updater
     val githubUpdateRepo: String = "",
     val autoCheckUpdates: Boolean = true,

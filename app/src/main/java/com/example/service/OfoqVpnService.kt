@@ -51,14 +51,31 @@ object VpnControlBus {
     private val _queriesProtected = MutableStateFlow(0L)
     val queriesProtected: StateFlow<Long> = _queriesProtected.asStateFlow()
 
+    private val _adsBlockedCount = MutableStateFlow(0L)
+    val adsBlockedCount: StateFlow<Long> = _adsBlockedCount.asStateFlow()
+
+    private val _localAdBlockEnabled = MutableStateFlow(true)
+    val localAdBlockEnabled: StateFlow<Boolean> = _localAdBlockEnabled.asStateFlow()
+
+    fun setLocalAdBlockEnabled(enabled: Boolean) {
+        _localAdBlockEnabled.value = enabled
+    }
+
     fun setConnected(connected: Boolean, dns: String = _activeDns.value) {
         _isConnected.value = connected
         _activeDns.value = dns
-        if (!connected) _queriesProtected.value = 0L
+        if (!connected) {
+            _queriesProtected.value = 0L
+            _adsBlockedCount.value = 0L
+        }
     }
 
     fun incrementQueries() {
         _queriesProtected.value = _queriesProtected.value + 1L
+    }
+
+    fun incrementAdsBlocked() {
+        _adsBlockedCount.value = _adsBlockedCount.value + 1L
     }
 }
 
@@ -177,7 +194,14 @@ class OfoqVpnService : VpnService() {
             val dnsQuery = packetBuf.copyOfRange(payloadOffset, len)
 
             scope.launch {
-                val dnsReply = forwardUdpDnsQuery(dnsQuery, upstreamAddr) ?: return@launch
+                val queryDomain = parseDnsQueryDomain(dnsQuery)
+                val dnsReply = if (VpnControlBus.localAdBlockEnabled.value && isBlockedAdDomain(queryDomain)) {
+                    VpnControlBus.incrementAdsBlocked()
+                    buildDnsNxDomainResponse(dnsQuery)
+                } else {
+                    forwardUdpDnsQuery(dnsQuery, upstreamAddr)
+                } ?: return@launch
+
                 val responsePacket = buildIpv4UdpPacket(
                     srcIp = dstIp,
                     dstIp = srcIp,
@@ -191,6 +215,52 @@ class OfoqVpnService : VpnService() {
                 VpnControlBus.incrementQueries()
             }
         }
+    }
+
+    private fun parseDnsQueryDomain(dnsQuery: ByteArray): String {
+        if (dnsQuery.size < 13) return ""
+        val sb = StringBuilder()
+        var idx = 12
+        var guard = 0
+        while (idx < dnsQuery.size && guard < 32) {
+            val labelLen = dnsQuery[idx].toInt() and 0xFF
+            if (labelLen == 0) break
+            if ((labelLen and 0xC0) != 0) break // pointer not expected in QNAME
+            idx++
+            if (idx + labelLen > dnsQuery.size) break
+            if (sb.isNotEmpty()) sb.append('.')
+            for (k in 0 until labelLen) {
+                sb.append((dnsQuery[idx + k].toInt() and 0xFF).toChar().lowercaseChar())
+            }
+            idx += labelLen
+            guard++
+        }
+        return sb.toString()
+    }
+
+    private fun isBlockedAdDomain(domain: String): Boolean {
+        if (domain.isBlank()) return false
+        for (blocked in AD_BLOCK_SUFFIXES) {
+            if (domain == blocked || domain.endsWith(".$blocked")) return true
+        }
+        return false
+    }
+
+    private fun buildDnsNxDomainResponse(query: ByteArray): ByteArray? {
+        if (query.size < 12) return null
+        val resp = query.copyOf()
+        // QR = 1 (Response), RD preserved from query
+        resp[2] = ((query[2].toInt() and 0x01) or 0x81).toByte()
+        // RA = 1, RCODE = 3 (NXDOMAIN)
+        resp[3] = 0x83.toByte()
+        // ANCOUNT, NSCOUNT, ARCOUNT = 0
+        resp[6] = 0
+        resp[7] = 0
+        resp[8] = 0
+        resp[9] = 0
+        resp[10] = 0
+        resp[11] = 0
+        return resp
     }
 
     private fun forwardUdpDnsQuery(query: ByteArray, upstream: InetAddress): ByteArray? {
@@ -266,3 +336,42 @@ class OfoqVpnService : VpnService() {
         return sum.inv() and 0xFFFF
     }
 }
+
+private val AD_BLOCK_SUFFIXES = setOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "pagead2.googlesyndication.com",
+    "ads.youtube.com",
+    "ads-api.twitter.com",
+    "ads.facebook.com",
+    "an.facebook.com",
+    "google-analytics.com",
+    "app-measurement.com",
+    "adnxs.com",
+    "adsrvr.org",
+    "taboola.com",
+    "outbrain.com",
+    "unityads.unity3d.com",
+    "applovin.com",
+    "applvn.com",
+    "vungle.com",
+    "mopub.com",
+    "pubmatic.com",
+    "criteo.com",
+    "rubiconproject.com",
+    "openx.net",
+    "advertising.com",
+    "scorecardresearch.com",
+    "flurry.com",
+    "adjust.com",
+    "appsflyer.com",
+    "chartboost.com",
+    "inmobi.com",
+    "ironsrc.com",
+    "analytics.tiktok.com",
+    "log-va.tiktokv.com",
+    "samsungads.com",
+    "lgad.cjpowercast.com"
+)

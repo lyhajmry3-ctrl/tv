@@ -77,6 +77,7 @@ import com.example.domain.DeviceTelemetry
 import com.example.domain.PrayerTimeEngine
 import com.example.domain.ScreensaverCatalog
 import com.example.domain.ScreensaverCategory
+import com.example.domain.SmartTubeState
 import com.example.network.OFOQ_LAN_PORT
 import com.example.service.MouseControlBus
 import com.example.service.VpnDnsProfile
@@ -109,6 +110,10 @@ fun TvSettingsScreen(
     isVpnConnected: Boolean,
     vpnActiveDns: String,
     vpnQueriesProtected: Long,
+    vpnAdsBlockedCount: Long,
+    ytAdsSkippedCount: Long,
+    isSmartTubeInstalled: Boolean,
+    smartTubeState: SmartTubeState,
     sleepTimerRemainingSec: Int,
     phonePhotoCount: Int,
     updateState: AppUpdateState,
@@ -119,6 +124,10 @@ fun TvSettingsScreen(
     onSetLanguage: (String) -> Unit,
     onSetWallpaper: (String) -> Unit,
     onSetAccent: (String) -> Unit,
+    onUpdateAmbientLighting: (glowLevel: Int?, animated: Boolean?) -> Unit,
+    onUpdateAdGuardSettings: (ytAutoSkip: Boolean?, ytAutoMute: Boolean?, dnsLocalBlock: Boolean?) -> Unit,
+    onLaunchOrInstallSmartTube: () -> Unit,
+    onActivateAdGuardDns: () -> Unit,
     onSetFocusStyle: (String) -> Unit,
     onSetRemoteFocusSounds: (Boolean) -> Unit,
     onSetShowRemoteGuideBar: (Boolean) -> Unit,
@@ -128,7 +137,7 @@ fun TvSettingsScreen(
     onSetAutoLaunchOnBoot: (Boolean) -> Unit,
     onSaveGithubRepo: (String) -> Unit,
     onSetAutoCheckUpdates: (Boolean) -> Unit,
-    onCheckUpdatesNow: () -> Unit,
+    onCheckUpdatesNow: (String) -> Unit,
     onDownloadInstallUpdate: () -> Unit,
     onUninstallForMigration: () -> Unit,
     onSetCity: (String) -> Unit,
@@ -750,6 +759,165 @@ fun TvSettingsScreen(
                     }
                 }
 
+                // 5.5 YouTube & TV 3-Layer Ad-Free Guard (Auto-Skip/Mute + SmartTube + AdGuard DNS)
+                item {
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth().testTag("settings_youtube_adguard_card"),
+                        isHighlighted = config.ytAdAutoSkipEnabled || isSmartTubeInstalled
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(OfoqIcons.VpnShield, contentDescription = null, tint = AccentEmerald)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (strings.isArabic) "التخلص من إعلانات يوتيوب والتلفاز (حماية 3 طبقات)" else "YouTube & TV Ad-Free Guard (3 Layers)",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (strings.isArabic) {
+                                            "تخطي وكتم إعلانات يوتيوب الرسمي تلقائياً + بديل SmartTube بدون إعلانات نهائياً + درع DNS"
+                                        } else {
+                                            "Auto-skip & mute official YouTube ads + ad-free SmartTube + local DNS blocker"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+
+                            // Live Stats Pill
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(AccentEmerald.copy(alpha = 0.12f))
+                                    .border(1.dp, AccentEmerald.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (strings.isArabic) {
+                                        "إعلانات يوتيوب المتخطاة: $ytAdsSkippedCount  •  إعلانات DNS المحجوبة: $vpnAdsBlockedCount"
+                                    } else {
+                                        "YouTube ads skipped: $ytAdsSkippedCount  •  DNS ads blocked: $vpnAdsBlockedCount"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = AccentEmerald
+                                )
+                                Text(
+                                    text = if (isMouseServiceRunning) {
+                                        if (strings.isArabic) "● الحارس نشط" else "● Guard Active"
+                                    } else {
+                                        if (strings.isArabic) "○ يحتاج إمكانية الوصول" else "○ Enable Accessibility"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isMouseServiceRunning) StatusOnline else AccentAmber
+                                )
+                            }
+
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "تخطي إعلانات يوتيوب الرسمي تلقائياً فور ظهور زر التخطي" else "Auto-Skip Official YouTube Ads Instantly",
+                                checked = config.ytAdAutoSkipEnabled,
+                                onCheckedChange = { onUpdateAdGuardSettings(it, null, null) }
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "كتم صوت إعلان يوتيوب تلقائياً وإعادة الصوت عند عودة الفيديو" else "Auto-Mute YouTube Ads Until Video Resumes",
+                                checked = config.ytAdAutoMuteEnabled,
+                                onCheckedChange = { onUpdateAdGuardSettings(null, it, null) }
+                            )
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "حظر محلي فوري لنطاقات الإعلانات داخل درع DNS" else "Instant Local Ad-Domain Blocking in DNS Shield",
+                                checked = config.dnsLocalAdBlockEnabled,
+                                onCheckedChange = { onUpdateAdGuardSettings(null, null, it) }
+                            )
+
+                            if (!isMouseServiceRunning) {
+                                val enableAccLbl = if (strings.isArabic) "تفعيل خدمة إمكانية الوصول لتشغيل التخطي والكتم التلقائي" else "Enable Accessibility for Auto-Skip & Auto-Mute"
+                                OutlinedButton(
+                                    onClick = onOpenAccessibilitySettings,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tvFocusFrame(label = enableAccLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("adguard_enable_accessibility_btn")
+                                ) {
+                                    Text(enableAccLbl, color = AccentAmber)
+                                }
+                            }
+
+                            // Layer 2: SmartTube (100% Ad-Free YouTube for TV)
+                            when (val st = smartTubeState) {
+                                is SmartTubeState.Checking -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentEmerald)
+                                        Text(
+                                            text = if (strings.isArabic) "جارٍ جلب أحدث إصدار رسمي من SmartTube..." else "Fetching latest SmartTube release...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AccentEmerald
+                                        )
+                                    }
+                                }
+                                is SmartTubeState.Downloading -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = if (strings.isArabic) {
+                                                "جارٍ تنزيل SmartTube (${st.versionTag}) — ${st.progressPercent}% (${String.format("%.1f", st.downloadedMb)} / ${String.format("%.1f", st.totalMb)} MB)"
+                                            } else {
+                                                "Downloading SmartTube (${st.versionTag}) — ${st.progressPercent}%"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = AccentEmerald
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { st.progressPercent / 100f },
+                                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                                            color = AccentEmerald
+                                        )
+                                    }
+                                }
+                                is SmartTubeState.Error -> {
+                                    Text(text = st.message, style = MaterialTheme.typography.bodySmall, color = StatusError)
+                                }
+                                else -> Unit
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                val smartTubeLbl = when {
+                                    isSmartTubeInstalled -> if (strings.isArabic) "▶ فتح SmartTube (بدون إعلانات)" else "▶ Open SmartTube (Ad-Free)"
+                                    smartTubeState is SmartTubeState.ReadyToInstall -> if (strings.isArabic) "تثبيت SmartTube الآن" else "Install SmartTube Now"
+                                    else -> if (strings.isArabic) "⬇ تنزيل SmartTube (يوتيوب بلا إعلانات)" else "⬇ Install SmartTube (Ad-Free YT)"
+                                }
+                                Button(
+                                    onClick = onLaunchOrInstallSmartTube,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = ObsidianBg),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = smartTubeLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("settings_smarttube_btn")
+                                ) {
+                                    Text(smartTubeLbl, maxLines = 1)
+                                }
+
+                                val dnsAdLbl = if (isVpnConnected && config.vpnDnsProfile == VpnDnsProfile.ADGUARD.key) {
+                                    if (strings.isArabic) "✓ درع AdGuard نشط" else "✓ AdGuard DNS Active"
+                                } else {
+                                    if (strings.isArabic) "🛡 تفعيل درع AdGuard DNS" else "🛡 Enable AdGuard DNS"
+                                }
+                                OutlinedButton(
+                                    onClick = onActivateAdGuardDns,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .tvFocusFrame(label = dnsAdLbl, shape = RoundedCornerShape(24.dp))
+                                        .testTag("settings_activate_adguard_dns_btn")
+                                ) {
+                                    Text(dnsAdLbl, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 6. One-Tap Built-In VPN DNS Shield
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_vpn_card"), isHighlighted = isVpnConnected) {
@@ -768,8 +936,8 @@ fun TvSettingsScreen(
                                     )
                                     Text(
                                         text = if (isVpnConnected) {
-                                            if (strings.isArabic) "متصل عبر $vpnActiveDns • طلبات محمية: $vpnQueriesProtected"
-                                            else "Active via $vpnActiveDns • Protected queries: $vpnQueriesProtected"
+                                            if (strings.isArabic) "متصل عبر $vpnActiveDns • طلبات محمية: $vpnQueriesProtected • إعلانات محجوبة: $vpnAdsBlockedCount"
+                                            else "Active via $vpnActiveDns • Protected: $vpnQueriesProtected • Ads blocked: $vpnAdsBlockedCount"
                                         } else {
                                             if (strings.isArabic) "حماية فورية وتجاوز حجب DNS وحجب الإعلانات بدون حساب"
                                             else "Instant privacy DNS & ad-block tunnel with zero account"
@@ -1184,7 +1352,10 @@ fun TvSettingsScreen(
 
                             val checkNowLbl = if (strings.isArabic) "فحص التحديثات الآن" else "Check for Updates Now"
                             OutlinedButton(
-                                onClick = onCheckUpdatesNow,
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    onCheckUpdatesNow(githubRepoInput)
+                                },
                                 enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1582,20 +1753,92 @@ fun TvSettingsScreen(
                                 }
                             }
 
+                            Text(
+                                text = if (strings.isArabic) "8 ثيمات سينمائية داكنة متكاملة (تغيّر الخلفية والبطاقات والتوهج):" else "8 Full Dark Cinematic Themes:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextSecondary
+                            )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(OfoqAccent.entries) { accent ->
                                     val lbl = if (strings.isArabic) accent.labelAr else accent.labelEn
-                                    FilterChip(
-                                        selected = config.accentKey == accent.key,
-                                        onClick = { onSetAccent(accent.key) },
-                                        label = { Text(lbl) },
-                                        leadingIcon = {
-                                            Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(accent.primary))
-                                        },
-                                        modifier = Modifier.tvFocusFrame(label = lbl, shape = RoundedCornerShape(10.dp))
+                                    val isSelected = config.accentKey.equals(accent.key, ignoreCase = true)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .width(122.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(accent.bgElevated)
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) accent.primary else Color.White.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(16.dp)
+                                            )
+                                            .tvFocusFrame(label = lbl, shape = RoundedCornerShape(16.dp), onClick = { onSetAccent(accent.key) })
+                                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                                            .testTag("tv_theme_swatch_${accent.key}")
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accent.primary)
+                                                    .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accent.secondary)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accent.bgDeep)
+                                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                            )
+                                        }
+                                        Text(
+                                            text = lbl,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (isSelected) accent.primary else Color.White,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = if (strings.isArabic) "تأثيرات الإضاءة المحيطية الخافتة:" else "Soft Ambient Lighting Intensity:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextSecondary
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val glowLevels = listOf(
+                                    0 to if (strings.isArabic) "إيقاف" else "Off",
+                                    1 to if (strings.isArabic) "هادئة" else "Subtle",
+                                    2 to if (strings.isArabic) "سينمائية" else "Cinematic",
+                                    3 to if (strings.isArabic) "غنية" else "Rich"
+                                )
+                                items(glowLevels) { (lvl, lbl) ->
+                                    TvSelectChip(
+                                        label = lbl,
+                                        selected = config.ambientGlowLevel == lvl,
+                                        onClick = { onUpdateAmbientLighting(lvl, null) }
                                     )
                                 }
                             }
+                            TvSwitchRow(
+                                label = if (strings.isArabic) "حركة تنفّس بطيئة وناعمة للإضاءة المحيطية" else "Slow Breathing Motion for Ambient Lighting",
+                                checked = config.ambientGlowAnimated,
+                                onCheckedChange = { onUpdateAmbientLighting(null, it) }
+                            )
 
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(OfoqIcons.VolumeUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary)

@@ -49,7 +49,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
 import com.example.service.MouseActionEvent
 import com.example.service.MouseControlBus
+import com.example.domain.AppUpdateState
 import com.example.ui.components.LocalTvFocusController
+import com.example.ui.components.OfoqUpdatePromptDialog
 import com.example.ui.components.TvFocusGuideBar
 import com.example.ui.components.TvFocusStateController
 import com.example.ui.components.TvFocusStyle
@@ -112,6 +114,7 @@ class MainActivity : ComponentActivity() {
             ofoqViewModel.isActivityInForeground = true
             ofoqViewModel.registerUserInteraction()
             ofoqViewModel.refreshTelemetry()
+            ofoqViewModel.refreshSmartTubeStatus()
         }
     }
 
@@ -323,9 +326,14 @@ private fun OfoqRootApp(
     val isVpnConnected by viewModel.isVpnConnected.collectAsStateWithLifecycle()
     val vpnActiveDns by viewModel.vpnActiveDns.collectAsStateWithLifecycle()
     val vpnQueriesProtected by viewModel.vpnQueriesProtected.collectAsStateWithLifecycle()
+    val vpnAdsBlockedCount by viewModel.vpnAdsBlockedCount.collectAsStateWithLifecycle()
+    val ytAdsSkippedCount by viewModel.ytAdsSkippedCount.collectAsStateWithLifecycle()
+    val isSmartTubeInstalled by viewModel.isSmartTubeInstalled.collectAsStateWithLifecycle()
+    val smartTubeState by viewModel.smartTubeState.collectAsStateWithLifecycle()
     val focusedElementLabel by viewModel.focusedElementLabel.collectAsStateWithLifecycle()
     val sleepTimerRemainingSec by viewModel.sleepTimerRemainingSec.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val activePrayerAlert by viewModel.activePrayerAlert.collectAsStateWithLifecycle()
     val currentAzkarPeriod by viewModel.currentAzkarPeriod.collectAsStateWithLifecycle()
     val isSpiritualAudioPlaying by viewModel.isSpiritualAudioPlaying.collectAsStateWithLifecycle()
@@ -333,9 +341,9 @@ private fun OfoqRootApp(
 
     var pendingPinGate by remember { mutableStateOf<PendingPinGate?>(null) }
 
-    LaunchedEffect(pendingPinGate, activePrayerAlert) {
-        viewModel.isModalOverlayOpen = pendingPinGate != null || activePrayerAlert != null
-        if (pendingPinGate != null || activePrayerAlert != null) viewModel.registerUserInteraction()
+    LaunchedEffect(pendingPinGate, activePrayerAlert, showUpdatePromptDialog) {
+        viewModel.isModalOverlayOpen = pendingPinGate != null || activePrayerAlert != null || showUpdatePromptDialog
+        if (pendingPinGate != null || activePrayerAlert != null || showUpdatePromptDialog) viewModel.registerUserInteraction()
     }
 
     // CRITICAL FIX: Prevent TV on-screen keyboard from resizing/shaking the Compose window on Android TV,
@@ -486,7 +494,9 @@ private fun OfoqRootApp(
 
     OfoqTvTheme(
         languageCode = config.languageCode,
-        accentKey = config.accentKey
+        accentKey = config.accentKey,
+        ambientGlowLevel = config.ambientGlowLevel,
+        ambientGlowAnimated = config.ambientGlowAnimated
     ) {
         CompositionLocalProvider(LocalTvFocusController provides tvFocusController) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -575,6 +585,10 @@ private fun OfoqRootApp(
                             isVpnConnected = isVpnConnected,
                             vpnActiveDns = vpnActiveDns,
                             vpnQueriesProtected = vpnQueriesProtected,
+                            vpnAdsBlockedCount = vpnAdsBlockedCount,
+                            ytAdsSkippedCount = ytAdsSkippedCount,
+                            isSmartTubeInstalled = isSmartTubeInstalled,
+                            smartTubeState = smartTubeState,
                             sleepTimerRemainingSec = sleepTimerRemainingSec,
                             phonePhotoCount = sharedMedia.count { it.isImage },
                             updateState = updateState,
@@ -585,6 +599,15 @@ private fun OfoqRootApp(
                             onSetLanguage = viewModel::setLanguage,
                             onSetWallpaper = viewModel::setWallpaper,
                             onSetAccent = viewModel::setAccent,
+                            onUpdateAmbientLighting = viewModel::updateAmbientLighting,
+                            onUpdateAdGuardSettings = viewModel::updateAdGuardSettings,
+                            onLaunchOrInstallSmartTube = viewModel::launchOrInstallSmartTube,
+                            onActivateAdGuardDns = {
+                                viewModel.setVpnDnsProfile(com.example.service.VpnDnsProfile.ADGUARD.key, null)
+                                if (!isVpnConnected) {
+                                    requestToggleVpn()
+                                }
+                            },
                             onSetFocusStyle = viewModel::setFocusStyle,
                             onSetRemoteFocusSounds = viewModel::setRemoteFocusSounds,
                             onSetShowRemoteGuideBar = viewModel::setShowRemoteGuideBar,
@@ -594,7 +617,12 @@ private fun OfoqRootApp(
                             onSetAutoLaunchOnBoot = viewModel::setAutoLaunchOnBoot,
                             onSaveGithubRepo = viewModel::setGithubUpdateRepo,
                             onSetAutoCheckUpdates = viewModel::setAutoCheckUpdates,
-                            onCheckUpdatesNow = { viewModel.checkForAppUpdates(silentIfUpToDate = false) },
+                            onCheckUpdatesNow = { typedRepo ->
+                                viewModel.checkForAppUpdates(
+                                    silentIfUpToDate = false,
+                                    overrideRepoInput = typedRepo
+                                )
+                            },
                             onDownloadInstallUpdate = viewModel::downloadAndInstallUpdate,
                             onUninstallForMigration = viewModel::openSafeUninstallForMigration,
                             onSetCity = viewModel::setPrayerCity,
@@ -754,6 +782,25 @@ private fun OfoqRootApp(
                 // In-App Room-Friendly Night Comfort Dimming (rendered locally when Accessibility global filter isn't active)
                 if (appMode == AppMode.TV && !isMouseServiceRunning) {
                     TvNightDimScrim(alpha = effectiveNightDimAlpha)
+                }
+
+                // Instant Update Confirmation & Download Dialog ("New Update Available — Install Now?")
+                val shouldShowUpdateModal = showUpdatePromptDialog && (
+                    updateState is AppUpdateState.UpdateAvailable ||
+                        updateState is AppUpdateState.Downloading ||
+                        updateState is AppUpdateState.ReadyToInstall ||
+                        updateState is AppUpdateState.Error
+                    )
+                if (shouldShowUpdateModal) {
+                    OfoqUpdatePromptDialog(
+                        updateState = updateState,
+                        currentVersionName = viewModel.appUpdater.currentVersionName(),
+                        currentBuildCode = viewModel.appUpdater.currentVersionCode(),
+                        onInstallNow = viewModel::downloadAndInstallUpdate,
+                        onRetryCheck = { viewModel.checkForAppUpdates(silentIfUpToDate = false) },
+                        onUninstallForMigration = viewModel::openSafeUninstallForMigration,
+                        onDismiss = viewModel::dismissUpdatePromptDialog
+                    )
                 }
             }
         }

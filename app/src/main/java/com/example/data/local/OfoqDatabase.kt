@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PairedTvEntity::class,
         SharedMediaEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class OfoqDatabase : RoomDatabase() {
@@ -44,13 +44,23 @@ abstract class OfoqDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tv_dashboard_config ADD COLUMN ambientGlowLevel INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE tv_dashboard_config ADD COLUMN ambientGlowAnimated INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE tv_dashboard_config ADD COLUMN ytAdAutoSkipEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE tv_dashboard_config ADD COLUMN ytAdAutoMuteEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE tv_dashboard_config ADD COLUMN dnsLocalAdBlockEnabled INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): OfoqDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     OfoqDatabase::class.java,
                     "ofoq_tv_db"
-                ).addMigrations(MIGRATION_5_6)
+                ).addMigrations(MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

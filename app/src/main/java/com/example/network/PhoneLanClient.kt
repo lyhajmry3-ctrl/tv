@@ -78,6 +78,15 @@ data class RemoteTvSnapshot(
     val autoMorningEveningAzkar: Boolean = true,
     val azkarVoiceEnabled: Boolean = true,
     val isSpiritualAudioPlaying: Boolean = false,
+    val ambientGlowLevel: Int = 2,
+    val ambientGlowAnimated: Boolean = true,
+    val ytAdAutoSkipEnabled: Boolean = true,
+    val ytAdAutoMuteEnabled: Boolean = true,
+    val dnsLocalAdBlockEnabled: Boolean = true,
+    val ytAdsSkippedCount: Long = 0L,
+    val vpnAdsBlockedCount: Long = 0L,
+    val isSmartTubeInstalled: Boolean = false,
+    val updateAvailableTag: String = "",
     val widgets: List<Pair<String, Boolean>>,
     val apps: List<Pair<String, String>> // packageName to label
 )
@@ -351,6 +360,15 @@ class PhoneLanClient(private val context: Context) {
                         autoMorningEveningAzkar = json.optBoolean("autoMorningEveningAzkar", true),
                         azkarVoiceEnabled = json.optBoolean("azkarVoiceEnabled", true),
                         isSpiritualAudioPlaying = json.optBoolean("isSpiritualAudioPlaying", false),
+                        ambientGlowLevel = json.optInt("ambientGlowLevel", 2),
+                        ambientGlowAnimated = json.optBoolean("ambientGlowAnimated", true),
+                        ytAdAutoSkipEnabled = json.optBoolean("ytAdAutoSkipEnabled", true),
+                        ytAdAutoMuteEnabled = json.optBoolean("ytAdAutoMuteEnabled", true),
+                        dnsLocalAdBlockEnabled = json.optBoolean("dnsLocalAdBlockEnabled", true),
+                        ytAdsSkippedCount = json.optLong("ytAdsSkippedCount", 0L),
+                        vpnAdsBlockedCount = json.optLong("vpnAdsBlockedCount", 0L),
+                        isSmartTubeInstalled = json.optBoolean("isSmartTubeInstalled", false),
+                        updateAvailableTag = json.optString("updateAvailableTag", ""),
                         widgets = widgets,
                         apps = apps
                     )

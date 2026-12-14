@@ -30,6 +30,8 @@ import com.example.domain.HomeSetupResult
 import com.example.domain.InstalledAppInfo
 import com.example.domain.IslamicContentCatalog
 import com.example.domain.OfoqAppUpdater
+import com.example.domain.SmartTubeManager
+import com.example.domain.SmartTubeState
 import com.example.domain.OfoqScreensaverImageLoader
 import com.example.domain.PhoneLocationTimeSync
 import com.example.domain.PrayerAlertKind
@@ -102,6 +104,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     val deviceBridge = DeviceBridge(application)
     val phoneLocationSync = PhoneLocationTimeSync(application)
     val appUpdater = OfoqAppUpdater(application)
+    val smartTubeManager = SmartTubeManager(application)
     private val adhanAudioPlayer = AdhanAudioPlayer(application)
     private val weatherFetcher = WeatherFetcher()
     private val phoneLanClient = PhoneLanClient(application)
@@ -137,6 +140,14 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     val isVpnConnected: StateFlow<Boolean> = VpnControlBus.isConnected
     val vpnActiveDns: StateFlow<String> = VpnControlBus.activeDns
     val vpnQueriesProtected: StateFlow<Long> = VpnControlBus.queriesProtected
+    val vpnAdsBlockedCount: StateFlow<Long> = VpnControlBus.adsBlockedCount
+    val ytAdsSkippedCount: StateFlow<Long> = MouseControlBus.ytAdsSkippedCount
+
+    private val _isSmartTubeInstalled = MutableStateFlow(smartTubeManager.findInstalledSmartTubePackage() != null)
+    val isSmartTubeInstalled: StateFlow<Boolean> = _isSmartTubeInstalled.asStateFlow()
+
+    private val _smartTubeState = MutableStateFlow<SmartTubeState>(SmartTubeState.Idle)
+    val smartTubeState: StateFlow<SmartTubeState> = _smartTubeState.asStateFlow()
 
     private val _appMode = MutableStateFlow(determineInitialAppMode(application))
     val appMode: StateFlow<AppMode> = _appMode.asStateFlow()
@@ -218,6 +229,9 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
+    private val _showUpdatePromptDialog = MutableStateFlow(false)
+    val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
+
     @Volatile
     var isActivityInForeground: Boolean = true
 
@@ -294,6 +308,12 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 MouseControlBus.saveAutoLaunchOnBoot(getApplication(), cfg.autoLaunchOnBoot)
                 MouseControlBus.saveWakeAndScreensaverGuard(getApplication(), cfg.blockOldScreensaverAndGuardWake)
+                MouseControlBus.updateYoutubeAdGuardSettings(
+                    autoSkip = cfg.ytAdAutoSkipEnabled,
+                    autoMute = cfg.ytAdAutoMuteEnabled,
+                    context = getApplication()
+                )
+                VpnControlBus.setLocalAdBlockEnabled(cfg.dnsLocalAdBlockEnabled)
                 recomputeNightDimming(cfg, System.currentTimeMillis() + cfg.clockOffsetMs)
             }
         }
@@ -475,11 +495,36 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun checkForAppUpdates(silentIfUpToDate: Boolean = false) {
+    fun dismissUpdatePromptDialog() {
+        registerUserInteraction()
+        _showUpdatePromptDialog.value = false
+    }
+
+    fun openUpdatePromptDialog() {
+        registerUserInteraction()
+        _showUpdatePromptDialog.value = true
+    }
+
+    fun checkForAppUpdates(
+        silentIfUpToDate: Boolean = false,
+        overrideRepoInput: String? = null
+    ) {
         registerUserInteraction()
         viewModelScope.launch {
-            val cfg = repository.getConfig()
+            var cfg = repository.getConfig()
             val isAr = cfg.languageCode == "ar"
+
+            // Always auto-save whatever repo URL/slug the user just typed before checking!
+            val rawOverride = overrideRepoInput?.trim().orEmpty()
+            if (rawOverride.isNotBlank()) {
+                val normalized = appUpdater.normalizeRepoSlug(rawOverride)
+                val toSave = normalized.ifBlank { rawOverride }
+                if (toSave != cfg.githubUpdateRepo) {
+                    repository.updateConfig { it.copy(githubUpdateRepo = toSave) }
+                    cfg = repository.getConfig()
+                }
+            }
+
             if (!silentIfUpToDate) {
                 _updateState.value = AppUpdateState.Checking
             }
@@ -487,19 +532,25 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             when (result) {
                 is AppUpdateState.UpdateAvailable -> {
                     _updateState.value = result
+                    _showUpdatePromptDialog.value = true
                     showBanner(
-                        if (isAr) "🔄 يتوفر تحديث جديد (${result.latestTag})! افتح الإعدادات للتثبيت."
-                        else "🔄 New update (${result.latestTag}) available in Settings!"
+                        if (isAr) "🚀 يوجد تحديث جديد (${result.latestTag}) — اختر تثبيت الآن!"
+                        else "🚀 New update (${result.latestTag}) available — tap Install Now!"
                     )
                 }
                 is AppUpdateState.UpToDate -> {
                     if (!silentIfUpToDate) {
                         _updateState.value = result
+                        showBanner(
+                            if (isAr) "✓ أنت تستخدم أحدث إصدار بالفعل (${result.latestTag})"
+                            else "✓ Already on the latest release (${result.latestTag})"
+                        )
                     }
                 }
                 is AppUpdateState.Error -> {
                     if (!silentIfUpToDate) {
                         _updateState.value = result
+                        showBanner(result.message)
                     }
                 }
                 else -> _updateState.value = result
@@ -516,6 +567,7 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         }
         val available = current as? AppUpdateState.UpdateAvailable ?: return
         val isAr = config.value.languageCode == "ar"
+        _showUpdatePromptDialog.value = true
         viewModelScope.launch {
             _updateState.value = AppUpdateState.Downloading(
                 latestTag = available.latestTag,
@@ -1322,6 +1374,92 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.updateConfig { it.copy(accentKey = accentKey) } }
     }
 
+    fun updateAmbientLighting(glowLevel: Int? = null, animated: Boolean? = null) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            repository.updateConfig { cur ->
+                cur.copy(
+                    ambientGlowLevel = (glowLevel ?: cur.ambientGlowLevel).coerceIn(0, 3),
+                    ambientGlowAnimated = animated ?: cur.ambientGlowAnimated
+                )
+            }
+        }
+    }
+
+    fun updateAdGuardSettings(
+        ytAutoSkip: Boolean? = null,
+        ytAutoMute: Boolean? = null,
+        dnsLocalBlock: Boolean? = null
+    ) {
+        registerUserInteraction()
+        viewModelScope.launch {
+            repository.updateConfig { cur ->
+                cur.copy(
+                    ytAdAutoSkipEnabled = ytAutoSkip ?: cur.ytAdAutoSkipEnabled,
+                    ytAdAutoMuteEnabled = ytAutoMute ?: cur.ytAdAutoMuteEnabled,
+                    dnsLocalAdBlockEnabled = dnsLocalBlock ?: cur.dnsLocalAdBlockEnabled
+                )
+            }
+            val updated = repository.getConfig()
+            MouseControlBus.updateYoutubeAdGuardSettings(
+                autoSkip = updated.ytAdAutoSkipEnabled,
+                autoMute = updated.ytAdAutoMuteEnabled,
+                context = getApplication()
+            )
+            VpnControlBus.setLocalAdBlockEnabled(updated.dnsLocalAdBlockEnabled)
+        }
+    }
+
+    fun refreshSmartTubeStatus() {
+        _isSmartTubeInstalled.value = smartTubeManager.findInstalledSmartTubePackage() != null
+    }
+
+    fun launchOrInstallSmartTube() {
+        registerUserInteraction()
+        val isAr = config.value.languageCode == "ar"
+        if (smartTubeManager.launchInstalledSmartTube()) {
+            _isSmartTubeInstalled.value = true
+            return
+        }
+        _isSmartTubeInstalled.value = false
+        val currentState = _smartTubeState.value
+        if (currentState is SmartTubeState.Checking || currentState is SmartTubeState.Downloading) return
+
+        viewModelScope.launch {
+            if (currentState is SmartTubeState.ReadyToInstall) {
+                val res = smartTubeManager.installSmartTubeApk(currentState.apkFilePath)
+                if (res == ApkInstallResult.NEEDS_PERMISSION) {
+                    showBanner(
+                        if (isAr) "اسمح بتثبيت التطبيقات من أفق TV ثم اضغط تثبيت SmartTube مجدداً"
+                        else "Allow install permission for Ofoq TV then tap Install SmartTube again"
+                    )
+                }
+                return@launch
+            }
+            _smartTubeState.value = SmartTubeState.Checking
+            val result = smartTubeManager.downloadLatestSmartTubeApk(isArabic = isAr) { progress ->
+                _smartTubeState.value = progress
+            }
+            _smartTubeState.value = result
+            if (result is SmartTubeState.ReadyToInstall) {
+                val installRes = smartTubeManager.installSmartTubeApk(result.apkFilePath)
+                when (installRes) {
+                    ApkInstallResult.NEEDS_PERMISSION -> showBanner(
+                        if (isAr) "فعّل إذن تثبيت التطبيقات لأفق TV ثم اضغط تثبيت SmartTube"
+                        else "Enable Install Unknown Apps for Ofoq TV then tap Install SmartTube"
+                    )
+                    ApkInstallResult.LAUNCHED_SESSION, ApkInstallResult.LAUNCHED_INTENT_FALLBACK -> showBanner(
+                        if (isAr) "✓ اختر (تثبيت) من نافذة النظام لإكمال تثبيت SmartTube بدون إعلانات"
+                        else "✓ Confirm Install in the system prompt to finish SmartTube setup"
+                    )
+                    ApkInstallResult.FAILED -> showBanner(
+                        if (isAr) "تعذر فتح المثبّت — حاول مرة أخرى" else "Could not open installer — try again"
+                    )
+                }
+            }
+        }
+    }
+
     fun setAmbientMode(enabled: Boolean) {
         if (!enabled) registerUserInteraction()
         viewModelScope.launch { repository.updateConfig { it.copy(isAmbientMode = enabled) } }
@@ -1506,6 +1644,20 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
             put("autoMorningEveningAzkar", cfg.autoMorningEveningAzkar)
             put("azkarVoiceEnabled", cfg.azkarVoiceEnabled)
             put("isSpiritualAudioPlaying", adhanAudioPlayer.isSpeaking.value)
+            put("ambientGlowLevel", cfg.ambientGlowLevel)
+            put("ambientGlowAnimated", cfg.ambientGlowAnimated)
+            put("ytAdAutoSkipEnabled", cfg.ytAdAutoSkipEnabled)
+            put("ytAdAutoMuteEnabled", cfg.ytAdAutoMuteEnabled)
+            put("dnsLocalAdBlockEnabled", cfg.dnsLocalAdBlockEnabled)
+            put("ytAdsSkippedCount", MouseControlBus.ytAdsSkippedCount.value)
+            put("vpnAdsBlockedCount", VpnControlBus.adsBlockedCount.value)
+            put("isSmartTubeInstalled", smartTubeManager.findInstalledSmartTubePackage() != null)
+            val availTag = when (val u = _updateState.value) {
+                is AppUpdateState.UpdateAvailable -> u.latestTag
+                is AppUpdateState.ReadyToInstall -> u.latestTag
+                else -> ""
+            }
+            put("updateAvailableTag", availTag)
             put("widgets", JSONArray().apply {
                 wList.forEach { w ->
                     put(JSONObject().apply {
@@ -1697,6 +1849,29 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 repository.updateConfig { it.copy(accentKey = key) }
                 true to "Accent updated"
             }
+            "UPDATE_AMBIENT_LIGHTING" -> {
+                updateAmbientLighting(
+                    glowLevel = if (payload.has("ambientGlowLevel")) payload.optInt("ambientGlowLevel") else null,
+                    animated = if (payload.has("ambientGlowAnimated")) payload.optBoolean("ambientGlowAnimated") else null
+                )
+                true to if (isAr) "تم تحديث الإضاءة المحيطية" else "Ambient lighting updated"
+            }
+            "UPDATE_AD_GUARD" -> {
+                updateAdGuardSettings(
+                    ytAutoSkip = if (payload.has("ytAdAutoSkipEnabled")) payload.optBoolean("ytAdAutoSkipEnabled") else null,
+                    ytAutoMute = if (payload.has("ytAdAutoMuteEnabled")) payload.optBoolean("ytAdAutoMuteEnabled") else null,
+                    dnsLocalBlock = if (payload.has("dnsLocalAdBlockEnabled")) payload.optBoolean("dnsLocalAdBlockEnabled") else null
+                )
+                true to if (isAr) "تم تحديث حارس إعلانات يوتيوب والتلفاز" else "Ad Guard updated"
+            }
+            "LAUNCH_OR_INSTALL_SMARTTUBE" -> {
+                launchOrInstallSmartTube()
+                true to if (isAr) "جارٍ فتح/تثبيت SmartTube على التلفاز" else "Launching/installing SmartTube on TV"
+            }
+            "SET_ADGUARD_DNS_PROFILE" -> {
+                setVpnDnsProfile(VpnDnsProfile.ADGUARD.key, null)
+                true to if (isAr) "تم ضبط درع AdGuard DNS على التلفاز" else "AdGuard DNS profile selected"
+            }
             "SET_LANGUAGE" -> {
                 val lang = payload.optString("language", "ar")
                 repository.updateConfig { it.copy(languageCode = lang) }
@@ -1834,8 +2009,13 @@ class OfoqViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             "CHECK_APP_UPDATES" -> {
-                checkForAppUpdates(silentIfUpToDate = false)
+                val repoOverride = payload.optString("repo", "").trim().takeIf { it.isNotBlank() }
+                checkForAppUpdates(silentIfUpToDate = false, overrideRepoInput = repoOverride)
                 true to if (isAr) "جارٍ فحص التحديثات على التلفاز..." else "Checking updates on TV..."
+            }
+            "DOWNLOAD_INSTALL_UPDATE" -> {
+                downloadAndInstallUpdate()
+                true to if (isAr) "جارٍ تنزيل وتثبيت التحديث على التلفاز..." else "Downloading & installing update on TV..."
             }
             "APPLY_AI_DIRECTIVE" -> {
                 applyDirectiveLocally(payload)
